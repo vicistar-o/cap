@@ -191,6 +191,11 @@ function injectDynamicMetaUrls(
   };
   tags.push(`<script>window.__CAP_META__=${safeInlineJson(publicBootstrap)};</script>`);
   out = out.replace(/<\/head>/i, `    ${tags.join("\n    ")}\n  </head>`);
+  if (publicBootstrap.pixelEnabled && publicBootstrap.pixelId) {
+    const safePixelId = escapeHtmlAttr(publicBootstrap.pixelId);
+    const noscriptImg = `<noscript><img height="1" width="1" style="display:none" src="https://www.facebook.com/tr?id=${safePixelId}&amp;ev=PageView&amp;noscript=1" alt="" /></noscript>`;
+    out = out.replace(/(<body[^>]*>)/i, `$1\n    ${noscriptImg}`);
+  }
   return out;
 }
 

@@ -241,6 +241,9 @@ describe("Meta Tracking, CAPI Deduplication & Android WebView Breakout", () => {
     expect(html).toContain(`<meta name="facebook-domain-verification" content="verify_cap_domain_1234" />`);
     expect(html).toContain(`window.__CAP_META__=`);
     expect(html).toContain(`998877665544332`);
+    expect(html).toContain(
+      `<noscript><img height="1" width="1" style="display:none" src="https://www.facebook.com/tr?id=998877665544332&amp;ev=PageView&amp;noscript=1" alt="" /></noscript>`,
+    );
     expect(html).not.toContain("EAAB_SUPER_SECRET_TOKEN_987654");
     expect(html).not.toContain("TEST999");
 
