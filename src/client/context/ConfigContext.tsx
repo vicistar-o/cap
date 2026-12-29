@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type { SystemConfigBundle } from "../../shared/types";
 import { apiFetch } from "../lib/api";
+import { syncMetaPixelConfig } from "../lib/metaPixel";
 
 interface ConfigContextValue {
   config: SystemConfigBundle | null;
@@ -25,6 +26,7 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await apiFetch<SystemConfigBundle>("/api/public/config");
       setConfig(res);
+      syncMetaPixelConfig(res.metaTracking);
       setError(false);
       return res;
     } catch {

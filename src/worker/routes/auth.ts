@@ -3,12 +3,14 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { z } from "zod";
 import { formatValidationError } from "../../shared/errors";
 import { sanitizeReferralCode } from "../../shared/format";
+import { buildRegistrationEventId } from "../../shared/meta";
 import { MIN_BIRTH_YEAR, deriveAgeBracketFromBirthYear, getMaxBirthYear } from "../../shared/nigeria";
 import { normalizeNigerianPhone } from "../../shared/phone";
 import { getSystemConfig } from "../lib/config";
 import { buildReferralSlugFromName, generateSecureToken, hashPin, sha256Hex, verifyPin } from "../lib/crypto";
-import { type AppContext, type AppEnv, type AppNext } from "../lib/env";
+import { type AppContext, type AppEnv, type AppNext, getPublicBaseUrl, scheduleBackground } from "../lib/env";
 import { getElderSlotsUsed, getMemberById } from "../lib/ledger";
+import { extractClientIp, parseCookieValue, sendMetaCapiEvent } from "../lib/metaCapi";
 import { safeJsonBody } from "../middleware/security";
 
 const SESSION_COOKIE_NAME = "cap_session";
@@ -128,6 +130,19 @@ const joinSchema = z.object({
   businessCategory: z.string().trim().max(80).optional().or(z.literal("")),
   tier: z.enum(["starter", "agent", "elder"]).optional(),
   referralCode: z.string().trim().max(200, "Please check the invite code — it looks too long.").optional().or(z.literal("")),
+  metaAttribution: z
+    .object({
+      fbc: z.string().trim().max(255).optional().nullable(),
+      fbp: z.string().trim().max(255).optional().nullable(),
+      fbclid: z.string().trim().max(255).optional().nullable(),
+      utmSource: z.string().trim().max(120).optional().nullable(),
+      utmMedium: z.string().trim().max(120).optional().nullable(),
+      utmCampaign: z.string().trim().max(180).optional().nullable(),
+      utmContent: z.string().trim().max(180).optional().nullable(),
+      eventSourceUrl: z.string().trim().max(512).optional().nullable(),
+    })
+    .optional()
+    .nullable(),
 });
 
 const loginSchema = z.object({
@@ -292,6 +307,18 @@ authRoutes.post("/join", async (c) => {
 
   // Name-based referral code: clean bare slug first, suffix ONLY when taken.
   // Backed by D1 UNIQUE constraint + atomic per-slug counter for zero collisions under high concurrency.
+  const ma = data.metaAttribution;
+  const cookieHeader = c.req.header("Cookie");
+  const metaFbc = (ma?.fbc || parseCookieValue(cookieHeader, "_fbc") || "").trim().slice(0, 255) || null;
+  const metaFbp = (ma?.fbp || parseCookieValue(cookieHeader, "_fbp") || "").trim().slice(0, 255) || null;
+  const metaFbclid = (ma?.fbclid || "").trim().slice(0, 255) || null;
+  const utmSource = (ma?.utmSource || "").trim().slice(0, 120) || null;
+  const utmMedium = (ma?.utmMedium || "").trim().slice(0, 120) || null;
+  const utmCampaign = (ma?.utmCampaign || "").trim().slice(0, 180) || null;
+  const utmContent = (ma?.utmContent || "").trim().slice(0, 180) || null;
+  const metaClientIp = extractClientIp(c.req.raw.headers);
+  const metaUserAgent = (c.req.header("User-Agent") || "").trim().slice(0, 512) || null;
+
   let referralCode = initialRefSeq !== null ? `${baseSlug}${initialRefSeq}` : baseSlug;
   let inserted = false;
 
@@ -303,8 +330,10 @@ authRoutes.post("/join", async (c) => {
            gender, birth_year, birth_month, state_of_residence,
            age_bracket, city_state, circle_type, circle_name, business_name, business_category,
            directory_listed, tier, status, role, capital_stake_ngn, referral_code, referred_by_id,
+           meta_fbc, meta_fbp, meta_fbclid, utm_source, utm_medium, utm_campaign, utm_content,
+           meta_client_ip, meta_user_agent,
            created_at, updated_at
-         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'pending_payment', 'member', 0, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'pending_payment', 'member', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
         .bind(
           memberId,
@@ -326,6 +355,15 @@ authRoutes.post("/join", async (c) => {
           tier,
           referralCode,
           referredById,
+          metaFbc,
+          metaFbp,
+          metaFbclid,
+          utmSource,
+          utmMedium,
+          utmCampaign,
+          utmContent,
+          metaClientIp,
+          metaUserAgent,
           nowIso,
           nowIso,
         )
@@ -354,6 +392,35 @@ authRoutes.post("/join", async (c) => {
 
   const [, memberRow] = await Promise.all([createSession(c, memberId), getMemberById(c.env.DB, memberId)]);
   const member = memberRow!;
+
+  // Fire Server-Side Meta CAPI CompleteRegistration using exact shared event_id for browser deduplication
+  const eventSourceUrl = ma?.eventSourceUrl || `${getPublicBaseUrl(c.env, c.req.url)}/join`;
+  scheduleBackground(
+    c,
+    sendMetaCapiEvent(c.env.DB, c.env, {
+      eventId: buildRegistrationEventId(member.id),
+      eventName: "CompleteRegistration",
+      eventSourceUrl,
+      user: {
+        memberId: member.id,
+        phoneE164: member.phone_e164,
+        fullName: member.full_name,
+        email: member.email,
+        gender: member.gender ?? null,
+        state: member.state_of_residence ?? member.city_state,
+        city: member.city_state,
+        fbc: metaFbc,
+        fbp: metaFbp,
+        clientIp: metaClientIp,
+        userAgent: metaUserAgent,
+      },
+      customData: {
+        status: true,
+        content_name: "Community Agent Registration",
+      },
+    }),
+  );
+
   // Payment flow is intentionally decoupled from signup so new members enter their dashboard immediately.
   return c.json({ ok: true, member, payment: null }, 201);
 });

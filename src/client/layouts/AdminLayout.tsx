@@ -6,6 +6,7 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
+  Megaphone,
   Menu,
   SlidersHorizontal,
   Sparkles,
@@ -17,7 +18,7 @@ import { useAuth } from "../context/AuthContext";
 import { triggerHaptic } from "../lib/haptics";
 import { SealMark } from "../components/SealMark";
 
-export type ConfigSection = "rules" | "tiers" | "rewards";
+export type ConfigSection = "rules" | "tiers" | "rewards" | "meta";
 
 export type AdminRouteKey = "users" | "telemetry" | "overview" | "config";
 
@@ -151,6 +152,7 @@ export function AdminLayout({
     { id: "rules", label: "Rules", icon: SlidersHorizontal },
     { id: "tiers", label: "Tiers", icon: Layers },
     { id: "rewards", label: "Rewards", icon: Sparkles },
+    { id: "meta", label: "Meta Ads", icon: Megaphone },
   ];
 
   const SidebarContent = (

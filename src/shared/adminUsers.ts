@@ -257,6 +257,11 @@ export interface AdminMemberDetailProfile {
   created_at: string;
   updated_at: string;
   active_sessions_count: number;
+  meta_fbclid?: string | null;
+  utm_source?: string | null;
+  utm_medium?: string | null;
+  utm_campaign?: string | null;
+  utm_content?: string | null;
 }
 
 export interface AdminReferralPersonRef {

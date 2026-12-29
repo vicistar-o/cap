@@ -5,6 +5,7 @@ import { TIERS, formatNgn, type TierId } from "../../shared/tiers";
 import type { InlineCheckoutPayload } from "../../shared/types";
 import { useSystemConfig } from "../context/ConfigContext";
 import { openKorapayInlineCheckout } from "../lib/korapayInline";
+import { trackMetaInitiateCheckout } from "../lib/metaPixel";
 import { flushTelemetry, trackTelemetryEvent } from "../lib/telemetry";
 import { AlertBanner } from "./ui/AlertBanner";
 
@@ -51,6 +52,12 @@ export function CheckoutPanel({
     if (!payment.inlineCheckout) return;
     setModalError(null);
     setOpeningModal(true);
+    trackMetaInitiateCheckout({
+      reference: payment.reference,
+      value: payment.amountNgn,
+      tierId: payment.targetTier,
+      tierName,
+    });
     trackTelemetryEvent("clicked_pay_korapay_inline", "payment", {
       stepName: "checkout",
       immediate: true,
@@ -191,6 +198,12 @@ export function CheckoutPanel({
           <a
             href={payment.checkoutUrl}
             onClick={() => {
+              trackMetaInitiateCheckout({
+                reference: payment.reference,
+                value: payment.amountNgn,
+                tierId: payment.targetTier,
+                tierName,
+              });
               trackTelemetryEvent("clicked_pay_korapay_hosted", "payment", {
                 stepName: "checkout",
                 immediate: true,
@@ -213,6 +226,12 @@ export function CheckoutPanel({
           <a
             href={payment.checkoutUrl}
             onClick={() => {
+              trackMetaInitiateCheckout({
+                reference: payment.reference,
+                value: payment.amountNgn,
+                tierId: payment.targetTier,
+                tierName,
+              });
               trackTelemetryEvent("clicked_pay_korapay_hosted", "payment", {
                 stepName: "checkout",
                 immediate: true,

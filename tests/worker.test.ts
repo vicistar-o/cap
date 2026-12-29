@@ -28,6 +28,9 @@ function createTestD1() {
   sqlite.exec(readFileSync(resolve("migrations/0009_nigerian_banks.sql"), "utf8"));
   sqlite.exec(readFileSync(resolve("migrations/0010_referral_hardening.sql"), "utf8"));
   sqlite.exec(readFileSync(resolve("migrations/0011_referral_polish.sql"), "utf8"));
+  sqlite.exec(readFileSync(resolve("migrations/0012_combine_referral_rewards.sql"), "utf8"));
+  sqlite.exec(readFileSync(resolve("migrations/0013_admin_user_management.sql"), "utf8"));
+  sqlite.exec(readFileSync(resolve("migrations/0014_meta_tracking.sql"), "utf8"));
 
   type StmtInternals = { __sql: string; __params: unknown[] };
 
@@ -977,7 +980,10 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
     expect(spaRes.headers.get("Cloudflare-CDN-Cache-Control")).toBe("no-store");
     expect(spaRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(spaRes.headers.get("X-Frame-Options")).toBe("DENY");
-    expect(spaRes.headers.get("Referrer-Policy")).toBe("no-referrer");
+    // HTML responses use strict-origin-when-cross-origin for Meta Pixel Event Match Quality;
+    // /api/* responses keep strict no-referrer.
+    expect(spaRes.headers.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
+    expect(healthRes.headers.get("Referrer-Policy")).toBe("no-referrer");
 
     const headersFileRes = await worker.fetch(new Request("http://localhost/_headers"), env, dummyCtx);
     expect(headersFileRes.status).toBe(404);

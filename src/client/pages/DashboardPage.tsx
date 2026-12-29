@@ -30,6 +30,8 @@ import { ProgressBar, StatTile } from "../components/ui/Primitives";
 import { useAuth } from "../context/AuthContext";
 import { useSystemConfig } from "../context/ConfigContext";
 import { ApiError, apiFetch } from "../lib/api";
+import { getMetaAttributionPayload } from "../lib/metaAttribution";
+import { trackMetaInitiateCheckout } from "../lib/metaPixel";
 import { getCanonicalOrigin } from "../lib/referral";
 import { flushTelemetry, trackTelemetryEvent } from "../lib/telemetry";
 
@@ -180,7 +182,14 @@ export function DashboardPage() {
     setBusyAction(`upgrade-${targetTier}`);
     try {
       const res = await apiFetch<CheckoutPanelData>("/api/payments/initialize-upgrade", {
-        body: { targetTier },
+        body: { targetTier, metaAttribution: getMetaAttributionPayload() },
+      });
+      trackMetaInitiateCheckout({
+        reference: res.reference,
+        value: res.amountNgn,
+        tierId: res.targetTier,
+        tierName: config?.tiers[res.targetTier]?.name ?? res.targetTier,
+        member: effectiveMember,
       });
       setUpgradeCheckout(res);
     } catch (err) {

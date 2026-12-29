@@ -1,3 +1,4 @@
+import type { MetaTrackingAdminConfig, MetaTrackingPublicConfig } from "./meta";
 import type { AgeBracket, CircleType, ContributionActionType, CreditStoreItemType, TierId } from "./tiers";
 
 export type MemberStatus = "pending_payment" | "active" | "refunded" | "suspended";
@@ -398,12 +399,24 @@ export interface ActivationFlowConfig {
   audioUrl: string;
 }
 
+export interface RecentMemberPaymentItem {
+  id: string;
+  reference: string;
+  purpose: "initial_stake" | "tier_upgrade";
+  target_tier: TierId;
+  amount_ngn: number;
+  verified_at: string | null;
+  created_at: string;
+}
+
 export interface SystemConfigBundle {
   rules: SystemRulesConfig;
   tiers: Record<TierId, TierConfigEditable>;
   contributionActions: Record<ContributionActionType, ContributionActionConfigEditable>;
   creditStore: Record<CreditStoreItemType, CreditStoreConfigEditable>;
   activationFlow: ActivationFlowConfig;
+  metaTracking: MetaTrackingPublicConfig;
+  metaTrackingAdmin?: MetaTrackingAdminConfig;
   publicBaseUrl?: string;
   updatedAt: string | null;
 }

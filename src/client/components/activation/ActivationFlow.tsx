@@ -30,6 +30,8 @@ import type { MemberMe, SystemConfigBundle } from "../../../shared/types";
 import { ApiError, apiFetch } from "../../lib/api";
 import { triggerHaptic } from "../../lib/haptics";
 import { openKorapayInlineCheckout, preloadKorapayScript } from "../../lib/korapayInline";
+import { getMetaAttributionPayload } from "../../lib/metaAttribution";
+import { trackMetaInitiateCheckout, trackMetaViewContent } from "../../lib/metaPixel";
 import {
   endTelemetryAttempt,
   flushTelemetry,
@@ -282,6 +284,15 @@ export function ActivationFlow({
     if (!open || banksLiveLoaded) return;
     void loadLiveBanks();
   }, [open, banksLiveLoaded, loadLiveBanks]);
+
+  // Track Meta ViewContent when member reaches the tier selection screen
+  useEffect(() => {
+    if (!open || step !== "level_select") return;
+    trackMetaViewContent({
+      contentName: "Membership Levels",
+      contentCategory: "membership",
+    });
+  }, [open, step]);
 
   // Clear any legacy localStorage/sessionStorage drafts on mount so refreshes always start clean
   useEffect(() => {
@@ -859,9 +870,16 @@ export function ActivationFlow({
     });
     try {
       const res = await apiFetch<CheckoutPanelData>("/api/payments/initialize-stake", {
-        body: { tier: tierId },
+        body: { tier: tierId, metaAttribution: getMetaAttributionPayload() },
       });
       setLastPaymentRef(res.reference);
+      trackMetaInitiateCheckout({
+        reference: res.reference,
+        value: res.amountNgn,
+        tierId: res.targetTier,
+        tierName: config.tiers[res.targetTier].name,
+        member,
+      });
       trackFlow("stake_checkout_initialized", "payment", {
         stepName: "level_select",
         direction: "forward",

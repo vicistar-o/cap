@@ -1,12 +1,19 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { formatValidationError } from "../../shared/errors";
+import { maskSecretToken, type MetaTrackingAdminConfig } from "../../shared/meta";
 import { syncNigerianBanksToDb } from "../lib/banks";
-import { getSystemConfig, updateSystemConfig, updateSystemConfigSchema } from "../lib/config";
+import {
+  getMetaTrackingServerConfig,
+  getSystemConfig,
+  updateSystemConfig,
+  updateSystemConfigSchema,
+} from "../lib/config";
 import { type AppEnv, getPublicBaseUrl, isKorapayPayoutLive } from "../lib/env";
 import { runDailyMaturityJob, runWednesdayPayoutBatch } from "../lib/jobs";
 import { KorapayClient } from "../lib/korapay";
 import { buildCreditCashStmts, getElderSlotsUsed } from "../lib/ledger";
+import { extractClientIp, parseCookieValue, sendMetaCapiEvent } from "../lib/metaCapi";
 import { getMemberTelemetryDetail, getTelemetryInsights } from "../lib/telemetryInsights";
 import { safeJsonBody } from "../middleware/security";
 import { requireOperator } from "./auth";
@@ -18,9 +25,27 @@ operatorRoutes.use("*", requireOperator);
 operatorRoutes.route("/users", operatorUsersRoutes);
 operatorRoutes.route("/users", operatorUserActionsRoutes);
 
+async function buildMetaAdminConfig(db: D1Database, env: Env): Promise<MetaTrackingAdminConfig> {
+  const serverCfg = await getMetaTrackingServerConfig(db, env);
+  return {
+    pixelEnabled: serverCfg.pixelEnabled,
+    pixelId: serverCfg.pixelId,
+    domainVerification: serverCfg.domainVerification,
+    iabBreakoutEnabled: serverCfg.iabBreakoutEnabled,
+    capiEnabled: serverCfg.capiEnabled,
+    hasCapiAccessToken: Boolean(serverCfg.accessToken),
+    capiAccessTokenMasked: maskSecretToken(serverCfg.accessToken),
+    capiTokenSource: serverCfg.tokenSource,
+    testEventCode: serverCfg.testEventCode,
+  };
+}
+
 operatorRoutes.get("/config", async (c) => {
-  const config = await getSystemConfig(c.env.DB);
-  return c.json(config);
+  const [config, metaTrackingAdmin] = await Promise.all([
+    getSystemConfig(c.env.DB),
+    buildMetaAdminConfig(c.env.DB, c.env),
+  ]);
+  return c.json({ ...config, metaTrackingAdmin });
 });
 
 operatorRoutes.put("/config", async (c) => {
@@ -42,7 +67,74 @@ operatorRoutes.put("/config", async (c) => {
   }
 
   const updated = await updateSystemConfig(c.env.DB, parsed.data, operator.id);
-  return c.json({ ok: true, config: updated });
+  const metaTrackingAdmin = await buildMetaAdminConfig(c.env.DB, c.env);
+  return c.json({ ok: true, config: { ...updated, metaTrackingAdmin } });
+});
+
+operatorRoutes.get("/meta/logs", async (c) => {
+  const [logsRes, metaTrackingAdmin] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT id, event_id, event_name, member_id, pixel_id, value_ngn,
+              status, http_status, response_summary, is_test, created_at
+       FROM meta_capi_logs
+       ORDER BY created_at DESC
+       LIMIT 30`,
+    ).all(),
+    buildMetaAdminConfig(c.env.DB, c.env),
+  ]);
+  return c.json({
+    logs: logsRes.results ?? [],
+    metaTrackingAdmin,
+  });
+});
+
+const testCapiSchema = z.object({
+  eventName: z.enum(["PageView", "ViewContent", "Lead", "CompleteRegistration", "InitiateCheckout", "Purchase"]),
+  valueNgn: z.number().int().min(0).max(50_000_000).optional(),
+  testEventCode: z.string().trim().max(64).optional(),
+});
+
+operatorRoutes.post("/meta/test-capi", async (c) => {
+  const operator = c.get("member")!;
+  const body = (await safeJsonBody(c)) ?? {};
+  const parsed = testCapiSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: "Choose a valid Meta event to test." }, 400);
+  }
+  const cookieHeader = c.req.header("Cookie");
+  const testEventId = `test_${parsed.data.eventName.toLowerCase()}_${crypto.randomUUID().slice(0, 8)}`;
+  const valueNgn =
+    parsed.data.valueNgn ??
+    (parsed.data.eventName === "Purchase" || parsed.data.eventName === "InitiateCheckout" ? 15000 : undefined);
+
+  const result = await sendMetaCapiEvent(c.env.DB, c.env, {
+    eventId: testEventId,
+    eventName: parsed.data.eventName,
+    eventSourceUrl: `${getPublicBaseUrl(c.env, c.req.url)}/operator/config`,
+    valueNgn,
+    currency: "NGN",
+    testEventCodeOverride: parsed.data.testEventCode !== undefined ? parsed.data.testEventCode : undefined,
+    forceTest: true,
+    user: {
+      memberId: operator.id,
+      phoneE164: operator.phone_e164,
+      fullName: operator.full_name,
+      email: operator.email,
+      gender: operator.gender ?? null,
+      state: operator.state_of_residence ?? operator.city_state,
+      city: operator.city_state,
+      fbc: parseCookieValue(cookieHeader, "_fbc"),
+      fbp: parseCookieValue(cookieHeader, "_fbp"),
+      clientIp: extractClientIp(c.req.raw.headers),
+      userAgent: c.req.header("User-Agent") ?? null,
+    },
+    customData: {
+      content_name: `CAP Admin Test (${parsed.data.eventName})`,
+      ...(parsed.data.eventName === "CompleteRegistration" ? { status: true } : {}),
+    },
+  });
+
+  return c.json({ ok: result.ok, result }, result.ok ? 200 : 400);
 });
 
 async function logAudit(

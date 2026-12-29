@@ -5,6 +5,7 @@ import { TIERS, formatNgn, type TierId } from "../../shared/tiers";
 import { useAuth } from "../context/AuthContext";
 import { useSystemConfig } from "../context/ConfigContext";
 import { apiFetch } from "../lib/api";
+import { trackMetaPurchase } from "../lib/metaPixel";
 import { trackTelemetryEvent } from "../lib/telemetry";
 
 interface VerifyResult {
@@ -60,8 +61,19 @@ export function PaymentVerifyPage() {
           poll_count: currentPoll,
         },
       });
+      if (res.status === "success") {
+        trackMetaPurchase({
+          reference,
+          memberId: member?.id,
+          purpose: res.purpose,
+          value: res.amountNgn ?? 0,
+          tierId: res.targetTier,
+          tierName: res.targetTier ? config?.tiers[res.targetTier]?.name ?? TIERS[res.targetTier].name : undefined,
+          member,
+        });
+      }
     },
-    [reference],
+    [reference, member, config],
   );
 
   const check = useCallback(async (isAutoPoll = false) => {

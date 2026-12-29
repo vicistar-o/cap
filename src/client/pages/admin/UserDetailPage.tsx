@@ -126,6 +126,11 @@ interface DetailMember {
   created_at: string;
   updated_at: string;
   active_sessions_count: number;
+  meta_fbclid?: string | null;
+  utm_source?: string | null;
+  utm_medium?: string | null;
+  utm_campaign?: string | null;
+  utm_content?: string | null;
 }
 
 interface UplineRef {
@@ -1240,6 +1245,27 @@ export function UserDetailPage() {
                   <InfoRow label="Active Sessions">
                     <span className="num">{m.active_sessions_count}</span>
                   </InfoRow>
+                  {(m.utm_source || m.utm_campaign || m.meta_fbclid) && (
+                    <InfoRow label="Meta Ad Source">
+                      <span className="inline-flex flex-wrap items-center gap-1.5 justify-end text-right">
+                        {m.utm_source && (
+                          <span className="rounded-full bg-emerald-soft border border-border-emerald px-2 py-0.5 text-[11px] font-bold text-emerald-deep">
+                            {m.utm_source}
+                          </span>
+                        )}
+                        {m.utm_campaign && (
+                          <span className="text-xs font-medium text-ink-body break-all">
+                            {m.utm_campaign}
+                          </span>
+                        )}
+                        {m.meta_fbclid && (
+                          <span className="rounded-full bg-gold-soft border border-border-gold px-2 py-0.5 text-[11px] font-bold text-gold-ink">
+                            fbclid
+                          </span>
+                        )}
+                      </span>
+                    </InfoRow>
+                  )}
                   <InfoRow label="Last Updated">{formatDateTimeWat(m.updated_at)}</InfoRow>
                 </dl>
               </section>

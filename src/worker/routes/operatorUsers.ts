@@ -385,7 +385,8 @@ operatorUsersRoutes.get("/:memberId", async (c) => {
          payout_preference, alert_channel, alert_contact,
          bank_code, bank_name, account_number, account_name, bank_verified,
          physical_card_status, physical_card_address,
-         activated_at, refund_eligible_at, created_at, updated_at
+         activated_at, refund_eligible_at, created_at, updated_at,
+         meta_fbclid, utm_source, utm_medium, utm_campaign, utm_content
        FROM members
        WHERE id = ?`,
     )

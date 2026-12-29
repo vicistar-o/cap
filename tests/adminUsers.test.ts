@@ -22,6 +22,7 @@ function createFullTestD1() {
     "0011_referral_polish.sql",
     "0012_combine_referral_rewards.sql",
     "0013_admin_user_management.sql",
+    "0014_meta_tracking.sql",
   ];
   for (const file of migrations) {
     sqlite.exec(readFileSync(resolve("migrations", file), "utf8"));

@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  sanitizeMetaDomainVerification,
+  sanitizeMetaPixelId,
+  type MetaTrackingPublicConfig,
+} from "../../shared/meta";
 import type { ContributionActionType, CreditStoreItemType, TierId } from "../../shared/tiers";
 import type {
   ContributionActionConfigEditable,
@@ -27,6 +32,13 @@ interface SystemConfigRow {
   activation_compact_text_enabled: number;
   activation_audio_enabled: number;
   activation_audio_url: string;
+  meta_pixel_enabled?: number;
+  meta_pixel_id?: string;
+  meta_domain_verification?: string;
+  meta_iab_breakout_enabled?: number;
+  meta_capi_enabled?: number;
+  meta_capi_access_token?: string;
+  meta_test_event_code?: string;
   updated_at: string;
 }
 
@@ -180,7 +192,58 @@ export async function getSystemConfig(db: D1Database): Promise<SystemConfigBundl
       audioEnabled: Boolean(sysRow.activation_audio_enabled ?? 0),
       audioUrl: sysRow.activation_audio_url || "/audio/final-cta.ogg",
     },
+    metaTracking: {
+      pixelEnabled: Boolean(sysRow.meta_pixel_enabled ?? 1),
+      pixelId: sanitizeMetaPixelId(sysRow.meta_pixel_id),
+      domainVerification: sanitizeMetaDomainVerification(sysRow.meta_domain_verification),
+      iabBreakoutEnabled: Boolean(sysRow.meta_iab_breakout_enabled ?? 1),
+      capiEnabled: Boolean(sysRow.meta_capi_enabled ?? 0),
+    },
     updatedAt: sysRow.updated_at,
+  };
+}
+
+export interface MetaTrackingServerConfig extends MetaTrackingPublicConfig {
+  accessToken: string;
+  tokenSource: "env" | "db" | "none";
+  testEventCode: string;
+}
+
+/** Load full Meta Ads tracking settings including secret CAPI token (Worker-only — never expose publicly) */
+export async function getMetaTrackingServerConfig(
+  db: D1Database,
+  env: Env,
+): Promise<MetaTrackingServerConfig> {
+  const row = await db
+    .prepare(
+      `SELECT meta_pixel_enabled, meta_pixel_id, meta_domain_verification,
+              meta_iab_breakout_enabled, meta_capi_enabled, meta_capi_access_token, meta_test_event_code
+       FROM system_config WHERE id = 'default'`,
+    )
+    .first<{
+      meta_pixel_enabled?: number;
+      meta_pixel_id?: string;
+      meta_domain_verification?: string;
+      meta_iab_breakout_enabled?: number;
+      meta_capi_enabled?: number;
+      meta_capi_access_token?: string;
+      meta_test_event_code?: string;
+    }>();
+
+  const envToken = (env as { META_CAPI_ACCESS_TOKEN?: string }).META_CAPI_ACCESS_TOKEN?.trim() || "";
+  const dbToken = (row?.meta_capi_access_token || "").trim();
+  const accessToken = envToken || dbToken;
+  const tokenSource: "env" | "db" | "none" = envToken ? "env" : dbToken ? "db" : "none";
+
+  return {
+    pixelEnabled: Boolean(row?.meta_pixel_enabled ?? 1),
+    pixelId: sanitizeMetaPixelId(row?.meta_pixel_id),
+    domainVerification: sanitizeMetaDomainVerification(row?.meta_domain_verification),
+    iabBreakoutEnabled: Boolean(row?.meta_iab_breakout_enabled ?? 1),
+    capiEnabled: Boolean(row?.meta_capi_enabled ?? 0),
+    accessToken,
+    tokenSource,
+    testEventCode: (row?.meta_test_event_code || "").trim(),
   };
 }
 
@@ -269,6 +332,23 @@ export const updateSystemConfigSchema = z.object({
       audioUrl: z.string().trim().min(1).max(300),
     })
     .optional(),
+  metaTracking: z
+    .object({
+      pixelEnabled: z.boolean(),
+      pixelId: z
+        .string()
+        .trim()
+        .max(32)
+        .transform((v) => v.replace(/\s+/g, ""))
+        .refine((v) => v === "" || /^\d{5,24}$/.test(v), "Meta Pixel ID must be 5 to 24 digits."),
+      domainVerification: z.string().trim().max(240),
+      iabBreakoutEnabled: z.boolean(),
+      capiEnabled: z.boolean(),
+      capiAccessToken: z.string().trim().max(512).optional(),
+      clearCapiAccessToken: z.boolean().optional(),
+      testEventCode: z.string().trim().max(64).optional().default(""),
+    })
+    .optional(),
 });
 
 export type UpdateSystemConfigInput = z.infer<typeof updateSystemConfigSchema>;
@@ -282,6 +362,11 @@ export async function updateSystemConfig(
   const nowIso = new Date().toISOString();
   const r = input.rules;
   const af = input.activationFlow;
+  const mt = input.metaTracking;
+  const cleanedDomainVerification = mt ? sanitizeMetaDomainVerification(mt.domainVerification) : null;
+  const cleanedPixelId = mt ? sanitizeMetaPixelId(mt.pixelId) : null;
+  const shouldUpdateToken = Boolean(mt && (mt.clearCapiAccessToken || (mt.capiAccessToken && mt.capiAccessToken.trim().length > 0)));
+  const nextTokenValue = mt?.clearCapiAccessToken ? "" : mt?.capiAccessToken?.trim() ?? "";
 
   const stmts: D1PreparedStatement[] = [
     db
@@ -306,6 +391,13 @@ export async function updateSystemConfig(
            activation_compact_text_enabled = COALESCE(?, activation_compact_text_enabled),
            activation_audio_enabled = COALESCE(?, activation_audio_enabled),
            activation_audio_url = COALESCE(?, activation_audio_url),
+           meta_pixel_enabled = COALESCE(?, meta_pixel_enabled),
+           meta_pixel_id = COALESCE(?, meta_pixel_id),
+           meta_domain_verification = COALESCE(?, meta_domain_verification),
+           meta_iab_breakout_enabled = COALESCE(?, meta_iab_breakout_enabled),
+           meta_capi_enabled = COALESCE(?, meta_capi_enabled),
+           meta_capi_access_token = CASE WHEN ? = 1 THEN ? ELSE meta_capi_access_token END,
+           meta_test_event_code = COALESCE(?, meta_test_event_code),
            updated_at = ?,
            updated_by = ?
          WHERE id = 'default'`,
@@ -330,6 +422,14 @@ export async function updateSystemConfig(
         af ? (af.compactTextEnabled ? 1 : 0) : null,
         af ? (af.audioEnabled ? 1 : 0) : null,
         af ? af.audioUrl : null,
+        mt ? (mt.pixelEnabled ? 1 : 0) : null,
+        mt ? cleanedPixelId : null,
+        mt ? cleanedDomainVerification : null,
+        mt ? (mt.iabBreakoutEnabled ? 1 : 0) : null,
+        mt ? (mt.capiEnabled ? 1 : 0) : null,
+        shouldUpdateToken ? 1 : 0,
+        nextTokenValue,
+        mt ? mt.testEventCode.trim() : null,
         nowIso,
         operatorId,
       ),

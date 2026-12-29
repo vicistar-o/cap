@@ -1,4 +1,10 @@
 import { Hono } from "hono";
+import {
+  DEFAULT_META_PUBLIC_CONFIG,
+  sanitizeMetaDomainVerification,
+  sanitizeMetaPixelId,
+  type MetaTrackingPublicConfig,
+} from "../shared/meta";
 import { syncNigerianBanksToDb } from "./lib/banks";
 import { type AppEnv, logError, logInfo } from "./lib/env";
 import { runDailyMaturityJob, runWednesdayPayoutBatch } from "./lib/jobs";
@@ -60,17 +66,70 @@ function escapeHtmlAttr(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-/** Rewrite relative canonical / Open Graph / Twitter URLs to match the request origin dynamically */
-function injectDynamicMetaUrls(html: string, requestUrl: URL): string {
+/** Escape JSON safely for inline <script> injection */
+function safeInlineJson(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
+}
+
+/** Rewrite relative canonical / Open Graph / Twitter URLs and inject Meta domain verification + bootstrap config */
+function injectDynamicMetaUrls(
+  html: string,
+  requestUrl: URL,
+  metaBootstrap: MetaTrackingPublicConfig,
+): string {
   const origin = requestUrl.origin;
   const canonicalPath = requestUrl.pathname === "/index.html" ? "/" : requestUrl.pathname;
   const pageUrl = escapeHtmlAttr(`${origin}${canonicalPath}`);
   const ogImageUrl = escapeHtmlAttr(`${origin}/og-card.png`);
-  return html
+  let out = html
     .replace(/(<link\s+rel="canonical"\s+href=")\/(")/i, `$1${pageUrl}$2`)
     .replace(/(<meta\s+property="og:url"\s+content=")\/(")/i, `$1${pageUrl}$2`)
     .replace(/(<meta\s+property="og:image"\s+content=")\/og-card\.png(")/i, `$1${ogImageUrl}$2`)
     .replace(/(<meta\s+name="twitter:image"\s+content=")\/og-card\.png(")/i, `$1${ogImageUrl}$2`);
+
+  const tags: string[] = [];
+  const safeDomainToken = sanitizeMetaDomainVerification(metaBootstrap.domainVerification);
+  if (safeDomainToken) {
+    tags.push(`<meta name="facebook-domain-verification" content="${escapeHtmlAttr(safeDomainToken)}" />`);
+  }
+  const publicBootstrap: MetaTrackingPublicConfig = {
+    pixelEnabled: Boolean(metaBootstrap.pixelEnabled),
+    pixelId: sanitizeMetaPixelId(metaBootstrap.pixelId),
+    domainVerification: safeDomainToken,
+    iabBreakoutEnabled: Boolean(metaBootstrap.iabBreakoutEnabled),
+    capiEnabled: Boolean(metaBootstrap.capiEnabled),
+  };
+  tags.push(`<script>window.__CAP_META__=${safeInlineJson(publicBootstrap)};</script>`);
+  out = out.replace(/<\/head>/i, `    ${tags.join("\n    ")}\n  </head>`);
+  return out;
+}
+
+async function readMetaBootstrapConfig(db: D1Database): Promise<MetaTrackingPublicConfig> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT meta_pixel_enabled, meta_pixel_id, meta_domain_verification,
+                meta_iab_breakout_enabled, meta_capi_enabled
+         FROM system_config WHERE id = 'default'`,
+      )
+      .first<{
+        meta_pixel_enabled?: number;
+        meta_pixel_id?: string;
+        meta_domain_verification?: string;
+        meta_iab_breakout_enabled?: number;
+        meta_capi_enabled?: number;
+      }>();
+    if (!row) return DEFAULT_META_PUBLIC_CONFIG;
+    return {
+      pixelEnabled: Boolean(row.meta_pixel_enabled ?? 1),
+      pixelId: sanitizeMetaPixelId(row.meta_pixel_id),
+      domainVerification: sanitizeMetaDomainVerification(row.meta_domain_verification),
+      iabBreakoutEnabled: Boolean(row.meta_iab_breakout_enabled ?? 1),
+      capiEnabled: Boolean(row.meta_capi_enabled ?? 0),
+    };
+  } catch {
+    return DEFAULT_META_PUBLIC_CONFIG;
+  }
 }
 
 // SPA fallback for client-side navigation routes only (GET/HEAD, never missing files or /_*).
@@ -92,7 +151,10 @@ app.on(["GET", "HEAD"], "*", async (c) => {
     method: "GET",
     headers: { Accept: "text/html" },
   });
-  const assetRes = await c.env.ASSETS.fetch(indexRequest);
+  const [assetRes, metaBootstrap] = await Promise.all([
+    c.env.ASSETS.fetch(indexRequest),
+    readMetaBootstrapConfig(c.env.DB),
+  ]);
   const headers = new Headers(assetRes.headers);
   for (const [key, value] of Object.entries(NO_STORE_HEADERS)) {
     headers.set(key, value);
@@ -100,7 +162,7 @@ app.on(["GET", "HEAD"], "*", async (c) => {
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
 
   if (c.req.method === "HEAD") {
     headers.delete("Content-Length");
@@ -110,7 +172,7 @@ app.on(["GET", "HEAD"], "*", async (c) => {
 
   const assetType = assetRes.headers.get("Content-Type") || "";
   if (assetRes.ok && assetType.includes("text/html")) {
-    const rewrittenHtml = injectDynamicMetaUrls(await assetRes.text(), url);
+    const rewrittenHtml = injectDynamicMetaUrls(await assetRes.text(), url, metaBootstrap);
     headers.delete("Content-Length");
     headers.delete("Content-Encoding");
     return new Response(rewrittenHtml, { status: assetRes.status, headers });

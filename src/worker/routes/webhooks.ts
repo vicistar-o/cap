@@ -1,7 +1,9 @@
 import { Hono } from "hono";
+import { buildPurchaseEventId } from "../../shared/meta";
 import { sha256Hex, verifyKorapaySignature } from "../lib/crypto";
-import { type AppEnv, logError, logInfo } from "../lib/env";
+import { type AppEnv, getPublicBaseUrl, logError, logInfo, scheduleBackground } from "../lib/env";
 import { activateOrUpgradeMemberFromPayment, buildCreditCashStmts } from "../lib/ledger";
+import { getMemberForMetaCapi, sendMetaCapiEvent } from "../lib/metaCapi";
 
 export const webhookRoutes = new Hono<AppEnv>();
 
@@ -59,9 +61,11 @@ webhookRoutes.post("/korapay", async (c) => {
 
   try {
     if (eventType === "charge.success" && reference) {
-      const tx = await c.env.DB.prepare(`SELECT amount_ngn FROM payment_transactions WHERE reference = ?`)
+      const tx = await c.env.DB.prepare(
+        `SELECT member_id, purpose, target_tier, amount_ngn FROM payment_transactions WHERE reference = ?`,
+      )
         .bind(reference)
-        .first<{ amount_ngn: number }>();
+        .first<{ member_id: string; purpose: "initial_stake" | "tier_upgrade"; target_tier: string; amount_ngn: number }>();
 
       if (tx) {
         const ap = payload.data?.amount_paid;
@@ -76,7 +80,43 @@ webhookRoutes.post("/korapay", async (c) => {
             .bind(JSON.stringify({ ...payload.data, reconciliation_reason: "amount_or_currency_mismatch" }), nowIso, reference)
             .run();
         } else {
-          await activateOrUpgradeMemberFromPayment(c.env.DB, reference, payload.data ?? {}, nowIso);
+          const outcome = await activateOrUpgradeMemberFromPayment(c.env.DB, reference, payload.data ?? {}, nowIso);
+          if (!outcome.alreadyProcessed && !outcome.needsReconciliation) {
+            scheduleBackground(
+              c,
+              (async () => {
+                const m = await getMemberForMetaCapi(c.env.DB, tx.member_id);
+                if (!m) return;
+                await sendMetaCapiEvent(c.env.DB, c.env, {
+                  eventId: buildPurchaseEventId(reference),
+                  eventName: "Purchase",
+                  eventSourceUrl: `${getPublicBaseUrl(c.env, c.req.url)}/payment/verify?reference=${encodeURIComponent(reference)}`,
+                  valueNgn: tx.amount_ngn,
+                  currency: "NGN",
+                  user: {
+                    memberId: m.id,
+                    phoneE164: m.phone_e164,
+                    fullName: m.full_name,
+                    email: m.email,
+                    gender: m.gender,
+                    state: m.state_of_residence ?? m.city_state,
+                    city: m.city_state,
+                    fbc: m.meta_fbc,
+                    fbp: m.meta_fbp,
+                    clientIp: m.meta_client_ip,
+                    userAgent: m.meta_user_agent,
+                  },
+                  customData: {
+                    content_ids: [tx.target_tier],
+                    content_name: `${tx.target_tier} (${tx.purpose === "tier_upgrade" ? "Upgrade" : "Membership"})`,
+                    content_type: "product",
+                    num_items: 1,
+                    order_id: reference,
+                  },
+                });
+              })(),
+            );
+          }
         }
       }
     } else if (eventType === "charge.failed" && reference) {

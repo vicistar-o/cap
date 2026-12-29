@@ -1,6 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Layers, RotateCcw, Save, SlidersHorizontal, Sparkles } from "lucide-react";
+import {
+  Check,
+  ExternalLink,
+  Layers,
+  Loader2,
+  Megaphone,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Send,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { sanitizeUserErrorMessage } from "../../../shared/errors";
+import {
+  sanitizeMetaDomainVerification,
+  sanitizeMetaPixelId,
+  type MetaCapiLogItem,
+  type MetaCapiSendResult,
+  type MetaEventName,
+  type MetaTrackingAdminConfig,
+} from "../../../shared/meta";
 import { formatReadableDate } from "../../../shared/schedule";
 import {
   formatNgn,
@@ -15,6 +37,7 @@ import { ErrorRetryState, PageLoadingSkeleton } from "../../components/ui/AsyncS
 import { useSystemConfig } from "../../context/ConfigContext";
 import { ApiError, apiFetch } from "../../lib/api";
 import { triggerHaptic } from "../../lib/haptics";
+import { forceTrackMetaTestEvent } from "../../lib/metaPixel";
 
 function NumberField({
   label,
@@ -75,6 +98,15 @@ const SECTION_TABS: Array<{
   { id: "rules", label: "Program Rules", shortLabel: "Rules", icon: SlidersHorizontal },
   { id: "tiers", label: "Membership Tiers", shortLabel: "Tiers", icon: Layers },
   { id: "rewards", label: "Daily Rewards & Store", shortLabel: "Rewards", icon: Sparkles },
+  { id: "meta", label: "Meta Ads & Tracking", shortLabel: "Meta Ads", icon: Megaphone },
+];
+
+const PIXEL_TEST_EVENTS: Array<{ name: MetaEventName; label: string }> = [
+  { name: "PageView", label: "PageView" },
+  { name: "Lead", label: "Lead" },
+  { name: "CompleteRegistration", label: "CompleteRegistration" },
+  { name: "InitiateCheckout", label: "InitiateCheckout" },
+  { name: "Purchase", label: "Purchase" },
 ];
 
 const TIER_ACCENT: Record<TierId, string> = {
@@ -92,6 +124,30 @@ export function SystemConfigPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [metaAdmin, setMetaAdmin] = useState<MetaTrackingAdminConfig | null>(null);
+  const [capiTokenDraft, setCapiTokenDraft] = useState("");
+  const [clearCapiToken, setClearCapiToken] = useState(false);
+  const [testEventCodeDraft, setTestEventCodeDraft] = useState("");
+  const [metaLogs, setMetaLogs] = useState<MetaCapiLogItem[]>([]);
+  const [metaLogsLoading, setMetaLogsLoading] = useState(false);
+  const [capiTestBusy, setCapiTestBusy] = useState(false);
+  const [capiTestEvent, setCapiTestEvent] = useState<MetaEventName>("CompleteRegistration");
+  const [capiTestResult, setCapiTestResult] = useState<MetaCapiSendResult | null>(null);
+
+  const loadMetaLogs = useCallback(async () => {
+    setMetaLogsLoading(true);
+    try {
+      const res = await apiFetch<{ logs: MetaCapiLogItem[]; metaTrackingAdmin: MetaTrackingAdminConfig }>(
+        "/api/operator/meta/logs",
+      );
+      setMetaLogs(res.logs ?? []);
+      if (res.metaTrackingAdmin) setMetaAdmin(res.metaTrackingAdmin);
+    } catch {
+      // Non-fatal
+    } finally {
+      setMetaLogsLoading(false);
+    }
+  }, []);
 
   const loadConfig = useCallback(async () => {
     setLoadError(null);
@@ -100,6 +156,12 @@ export function SystemConfigPage() {
       const data = await apiFetch<SystemConfigBundle>("/api/operator/config");
       setSaved(data);
       setDraft(structuredClone(data));
+      if (data.metaTrackingAdmin) {
+        setMetaAdmin(data.metaTrackingAdmin);
+        setTestEventCodeDraft(data.metaTrackingAdmin.testEventCode || "");
+      }
+      setCapiTokenDraft("");
+      setClearCapiToken(false);
     } catch (err) {
       setLoadError(
         sanitizeUserErrorMessage(
@@ -119,6 +181,10 @@ export function SystemConfigPage() {
         if (!cancelled) {
           setSaved(data);
           setDraft(structuredClone(data));
+          if (data.metaTrackingAdmin) {
+            setMetaAdmin(data.metaTrackingAdmin);
+            setTestEventCodeDraft(data.metaTrackingAdmin.testEventCode || "");
+          }
           setLoadError(null);
         }
       })
@@ -140,10 +206,37 @@ export function SystemConfigPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (section !== "meta") return;
+    let cancelled = false;
+    void apiFetch<{ logs: MetaCapiLogItem[]; metaTrackingAdmin: MetaTrackingAdminConfig }>(
+      "/api/operator/meta/logs",
+    )
+      .then((res) => {
+        if (!cancelled) {
+          setMetaLogs(res.logs ?? []);
+          if (res.metaTrackingAdmin) setMetaAdmin(res.metaTrackingAdmin);
+        }
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [section]);
+
+  const savedTestCode = metaAdmin?.testEventCode ?? "";
+  const isMetaSecretDirty =
+    capiTokenDraft.trim().length > 0 || clearCapiToken || testEventCodeDraft.trim() !== savedTestCode;
+
   const isDirty = useMemo(() => {
     if (!saved || !draft) return false;
-    return JSON.stringify({ ...saved, updatedAt: null }) !== JSON.stringify({ ...draft, updatedAt: null });
-  }, [saved, draft]);
+    const baseDirty =
+      JSON.stringify({ ...saved, updatedAt: null, metaTrackingAdmin: undefined }) !==
+      JSON.stringify({ ...draft, updatedAt: null, metaTrackingAdmin: undefined });
+    return baseDirty || isMetaSecretDirty;
+  }, [saved, draft, isMetaSecretDirty]);
 
   const invalidSplitTier = useMemo(() => {
     if (!draft) return null;
@@ -156,12 +249,15 @@ export function SystemConfigPage() {
     return null;
   }, [draft]);
 
+  const metaPixelIdInput = draft?.metaTracking.pixelId.trim() ?? "";
+  const invalidMetaPixelId = Boolean(metaPixelIdInput && !sanitizeMetaPixelId(metaPixelIdInput));
+
   const audioUrlMissing = Boolean(
     draft?.activationFlow.audioEnabled && !draft.activationFlow.audioUrl.trim(),
   );
 
   const handleSave = async () => {
-    if (!draft || invalidSplitTier) return;
+    if (!draft || invalidSplitTier || invalidMetaPixelId) return;
     setSaving(true);
     triggerHaptic("medium");
     try {
@@ -170,6 +266,7 @@ export function SystemConfigPage() {
         agent: { ...draft.tiers.agent, referralActivityCreditsNgn: 0, stakeFlowDrawPct: 0 },
         elder: { ...draft.tiers.elder, referralActivityCreditsNgn: 0, stakeFlowDrawPct: 0 },
       };
+      const cleanedDomain = sanitizeMetaDomainVerification(draft.metaTracking.domainVerification);
       const res = await apiFetch<{ ok: boolean; config: SystemConfigBundle }>("/api/operator/config", {
         method: "PUT",
         body: {
@@ -181,10 +278,26 @@ export function SystemConfigPage() {
             ...draft.activationFlow,
             audioUrl: draft.activationFlow.audioUrl.trim(),
           },
+          metaTracking: {
+            pixelEnabled: draft.metaTracking.pixelEnabled,
+            pixelId: metaPixelIdInput.replace(/\s+/g, ""),
+            domainVerification: cleanedDomain || draft.metaTracking.domainVerification.trim(),
+            iabBreakoutEnabled: draft.metaTracking.iabBreakoutEnabled,
+            capiEnabled: draft.metaTracking.capiEnabled,
+            capiAccessToken: capiTokenDraft.trim() || undefined,
+            clearCapiAccessToken: clearCapiToken || undefined,
+            testEventCode: testEventCodeDraft.trim(),
+          },
         },
       });
       setSaved(res.config);
       setDraft(structuredClone(res.config));
+      if (res.config.metaTrackingAdmin) {
+        setMetaAdmin(res.config.metaTrackingAdmin);
+        setTestEventCodeDraft(res.config.metaTrackingAdmin.testEventCode || "");
+      }
+      setCapiTokenDraft("");
+      setClearCapiToken(false);
       void refreshConfig();
       triggerHaptic("success");
       setToast({ tone: "success", text: "System config saved to database." });
@@ -206,6 +319,61 @@ export function SystemConfigPage() {
     if (!saved) return;
     triggerHaptic("light");
     setDraft(structuredClone(saved));
+    setCapiTokenDraft("");
+    setClearCapiToken(false);
+    setTestEventCodeDraft(metaAdmin?.testEventCode || "");
+  };
+
+  const updateMetaTracking = <K extends keyof SystemConfigBundle["metaTracking"]>(
+    key: K,
+    value: SystemConfigBundle["metaTracking"][K],
+  ) => {
+    setDraft((prev) =>
+      prev ? { ...prev, metaTracking: { ...prev.metaTracking, [key]: value } } : prev,
+    );
+  };
+
+  const handleTestBrowserPixel = (eventName: MetaEventName) => {
+    triggerHaptic("light");
+    const res = forceTrackMetaTestEvent(eventName, 15000);
+    setToast({ tone: res.ok ? "success" : "error", text: res.message });
+  };
+
+  const handleSendCapiTest = async () => {
+    setCapiTestBusy(true);
+    setCapiTestResult(null);
+    triggerHaptic("medium");
+    try {
+      const res = await apiFetch<{ ok: boolean; result: MetaCapiSendResult }>("/api/operator/meta/test-capi", {
+        body: {
+          eventName: capiTestEvent,
+          valueNgn: capiTestEvent === "Purchase" || capiTestEvent === "InitiateCheckout" ? 15000 : undefined,
+          testEventCode: testEventCodeDraft.trim() || undefined,
+        },
+      });
+      setCapiTestResult(res.result);
+      triggerHaptic("success");
+      setToast({ tone: "success", text: `Server CAPI ${capiTestEvent} test sent to Meta.` });
+      void loadMetaLogs();
+    } catch (err) {
+      triggerHaptic("error");
+      const msg = sanitizeUserErrorMessage(
+        err instanceof ApiError || err instanceof Error ? err.message : null,
+        "Could not send server test event to Meta.",
+      );
+      setToast({ tone: "error", text: msg });
+      setCapiTestResult({
+        ok: false,
+        status: "failed",
+        httpStatus: err instanceof ApiError ? err.status : null,
+        eventId: "",
+        responseSummary: msg,
+        error: msg,
+      });
+      void loadMetaLogs();
+    } finally {
+      setCapiTestBusy(false);
+    }
   };
 
   const handleSectionSelect = (next: ConfigSection) => {
@@ -344,7 +512,7 @@ export function SystemConfigPage() {
               )}
               <button
                 type="button"
-                disabled={!isDirty || saving || Boolean(invalidSplitTier)}
+                disabled={!isDirty || saving || Boolean(invalidSplitTier) || invalidMetaPixelId}
                 onClick={() => void handleSave()}
                 className="btn-primary btn-sm flex-1 sm:flex-none"
               >
@@ -394,7 +562,7 @@ export function SystemConfigPage() {
           <div
             role="tablist"
             aria-label="System configuration sections"
-            className="grid grid-cols-3 lg:inline-flex w-full lg:w-auto rounded-2xl bg-parchment border border-border-warm p-1 gap-1"
+            className="grid grid-cols-2 sm:grid-cols-4 lg:inline-flex w-full lg:w-auto rounded-2xl bg-parchment border border-border-warm p-1 gap-1"
           >
             {SECTION_TABS.map((item) => {
               const Icon = item.icon;
@@ -431,6 +599,12 @@ export function SystemConfigPage() {
             <AlertBanner tone="warning">
               The audio note step is turned ON, but the audio URL is empty. Add a valid audio path (for example{" "}
               <code className="font-mono">/audio/final-cta.ogg</code>) before saving.
+            </AlertBanner>
+          )}
+
+          {invalidMetaPixelId && (
+            <AlertBanner tone="error">
+              Your Meta Pixel ID must contain 5 to 24 digits only (no spaces or letters).
             </AlertBanner>
           )}
 
@@ -764,6 +938,417 @@ export function SystemConfigPage() {
               </section>
             </div>
           )}
+
+          {/* SECTION 4: META ADS & TRACKING */}
+          {section === "meta" && (
+            <div className="space-y-5 animate-step-in">
+              {/* Live Readiness Summary */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                <div className="card-surface p-3.5 min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Browser Pixel</div>
+                  <div className="mt-1 flex items-center gap-1.5 text-sm font-bold text-ink">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        draft.metaTracking.pixelEnabled && sanitizeMetaPixelId(draft.metaTracking.pixelId)
+                          ? "bg-emerald-deep"
+                          : "bg-gold"
+                      }`}
+                    />
+                    <span className="break-words leading-tight">
+                      {!draft.metaTracking.pixelEnabled
+                        ? "Paused"
+                        : sanitizeMetaPixelId(draft.metaTracking.pixelId)
+                          ? "Ready"
+                          : "Needs ID"}
+                    </span>
+                  </div>
+                </div>
+                <div className="card-surface p-3.5 min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Chrome Breakout</div>
+                  <div className="mt-1 flex items-center gap-1.5 text-sm font-bold text-ink">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        draft.metaTracking.iabBreakoutEnabled ? "bg-emerald-deep" : "bg-sand"
+                      }`}
+                    />
+                    <span>{draft.metaTracking.iabBreakoutEnabled ? "Active" : "Off"}</span>
+                  </div>
+                </div>
+                <div className="card-surface p-3.5 min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Server CAPI</div>
+                  <div className="mt-1 flex items-center gap-1.5 text-sm font-bold text-ink">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        draft.metaTracking.capiEnabled &&
+                        sanitizeMetaPixelId(draft.metaTracking.pixelId) &&
+                        (metaAdmin?.hasCapiAccessToken || capiTokenDraft.trim().length > 0)
+                          ? "bg-emerald-deep"
+                          : "bg-gold"
+                      }`}
+                    />
+                    <span className="break-words leading-tight">
+                      {!draft.metaTracking.capiEnabled
+                        ? "Off"
+                        : metaAdmin?.hasCapiAccessToken || capiTokenDraft.trim().length > 0
+                          ? "Ready"
+                          : "Needs Token"}
+                    </span>
+                  </div>
+                </div>
+                <div className="card-surface p-3.5 min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Domain Verify</div>
+                  <div className="mt-1 flex items-center gap-1.5 text-sm font-bold text-ink">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        sanitizeMetaDomainVerification(draft.metaTracking.domainVerification)
+                          ? "bg-emerald-deep"
+                          : "bg-sand"
+                      }`}
+                    />
+                    <span>
+                      {sanitizeMetaDomainVerification(draft.metaTracking.domainVerification)
+                        ? "Added"
+                        : "Optional"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Pixel & Domain Verification */}
+              <section className="card-surface p-5 sm:p-6 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-2xl font-semibold text-emerald-deep">
+                      Meta Pixel &amp; Domain Setup
+                    </h2>
+                    <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
+                      Injected straight from the server before React loads so early visits and ad clicks are never missed.
+                    </p>
+                  </div>
+                  <a
+                    href="https://business.facebook.com/events_manager2"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="hidden sm:inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-deep hover:underline shrink-0"
+                  >
+                    Events Manager <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+
+                <label className="flex items-start justify-between gap-4 rounded-xl bg-ivory border border-border-warm p-4 min-h-[56px] cursor-pointer">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-ink">Enable Meta Browser Pixel</div>
+                    <div className="text-xs text-ink-muted mt-0.5 leading-relaxed">
+                      Tracks PageView, ViewContent, Lead, CompleteRegistration, InitiateCheckout, and Purchase with beacon fallback on mobile.
+                    </div>
+                  </div>
+                  <span className="shrink-0 inline-flex items-center justify-center w-11 h-11 -mr-2 -my-1.5">
+                    <input
+                      type="checkbox"
+                      checked={draft.metaTracking.pixelEnabled}
+                      onChange={(e) => updateMetaTracking("pixelEnabled", e.target.checked)}
+                      className="h-5 w-5 accent-emerald-deep cursor-pointer"
+                    />
+                  </span>
+                </label>
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <label className="block space-y-1.5 min-w-0">
+                    <span className="block text-sm font-semibold text-ink">Meta Pixel ID (Dataset ID)</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={draft.metaTracking.pixelId}
+                      onChange={(e) => updateMetaTracking("pixelId", e.target.value)}
+                      placeholder="e.g. 123456789012345"
+                      className="input-field num font-semibold"
+                    />
+                    <span className="block text-xs text-ink-muted leading-snug">
+                      Paste the numeric Dataset / Pixel ID from Meta Events Manager.
+                    </span>
+                  </label>
+
+                  <label className="block space-y-1.5 min-w-0">
+                    <span className="block text-sm font-semibold text-ink">Domain Verification Code</span>
+                    <input
+                      type="text"
+                      value={draft.metaTracking.domainVerification}
+                      onChange={(e) => updateMetaTracking("domainVerification", e.target.value)}
+                      placeholder="Token or full <meta> tag"
+                      className="input-field font-mono text-sm"
+                    />
+                    <span className="block text-xs text-ink-muted leading-snug">
+                      Paste either the token or the full facebook-domain-verification meta tag.
+                    </span>
+                  </label>
+                </div>
+              </section>
+
+              {/* Android Meta WebView Breakout */}
+              <section className="card-surface p-5 sm:p-6 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="w-5 h-5 text-emerald-deep shrink-0 mt-0.5" />
+                  <div>
+                    <h2 className="font-display text-2xl font-semibold text-emerald-deep">
+                      Android Meta WebView Breakout
+                    </h2>
+                    <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
+                      Pulls Android Facebook &amp; Instagram ad visitors out of the restricted in-app browser into native Google Chrome while preserving fbclid, referral codes, and UTM parameters.
+                    </p>
+                  </div>
+                </div>
+
+                <label className="flex items-start justify-between gap-4 rounded-xl bg-ivory border border-border-warm p-4 min-h-[56px] cursor-pointer">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-ink">Open Android Ad Traffic in Chrome</div>
+                    <div className="text-xs text-ink-muted mt-0.5 leading-relaxed">
+                      Prevents bank-app switching reloads and WebView drop-offs. Includes a 30-second loop guard, CAP tap-to-open bridge for Android 12–15, and a &ldquo;Stay in this browser&rdquo; option.
+                    </div>
+                  </div>
+                  <span className="shrink-0 inline-flex items-center justify-center w-11 h-11 -mr-2 -my-1.5">
+                    <input
+                      type="checkbox"
+                      checked={draft.metaTracking.iabBreakoutEnabled}
+                      onChange={(e) => updateMetaTracking("iabBreakoutEnabled", e.target.checked)}
+                      className="h-5 w-5 accent-emerald-deep cursor-pointer"
+                    />
+                  </span>
+                </label>
+              </section>
+
+              {/* Server-Side Conversions API (CAPI) */}
+              <section className="card-surface p-5 sm:p-6 space-y-4">
+                <div>
+                  <h2 className="font-display text-2xl font-semibold text-emerald-deep">
+                    Server-Side Conversions API (CAPI)
+                  </h2>
+                  <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
+                    Sends CompleteRegistration, InitiateCheckout, and verified Purchase events straight from Cloudflare Workers to Meta with SHA-256 hashed contact details and shared event IDs for exact deduplication.
+                  </p>
+                </div>
+
+                <label className="flex items-start justify-between gap-4 rounded-xl bg-ivory border border-border-warm p-4 min-h-[56px] cursor-pointer">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-ink">Enable Server CAPI Delivery</div>
+                    <div className="text-xs text-ink-muted mt-0.5 leading-relaxed">
+                      Runs safely in the background via waitUntil so signup and payment screens never slow down.
+                    </div>
+                  </div>
+                  <span className="shrink-0 inline-flex items-center justify-center w-11 h-11 -mr-2 -my-1.5">
+                    <input
+                      type="checkbox"
+                      checked={draft.metaTracking.capiEnabled}
+                      onChange={(e) => updateMetaTracking("capiEnabled", e.target.checked)}
+                      className="h-5 w-5 accent-emerald-deep cursor-pointer"
+                    />
+                  </span>
+                </label>
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-sm font-semibold text-ink" htmlFor="metaCapiToken">
+                        CAPI Access Token
+                      </label>
+                      {metaAdmin?.hasCapiAccessToken && !clearCapiToken && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-soft border border-border-emerald px-2 py-0.5 text-[11px] font-bold text-emerald-deep">
+                          Saved ({metaAdmin.capiTokenSource === "env" ? "env" : metaAdmin.capiAccessTokenMasked})
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      id="metaCapiToken"
+                      type="password"
+                      autoComplete="new-password"
+                      value={capiTokenDraft}
+                      onChange={(e) => {
+                        setCapiTokenDraft(e.target.value);
+                        if (clearCapiToken && e.target.value) setClearCapiToken(false);
+                      }}
+                      placeholder={
+                        metaAdmin?.hasCapiAccessToken && !clearCapiToken
+                          ? "Leave blank to keep saved token"
+                          : "Paste token from Meta Events Manager"
+                      }
+                      className="input-field font-mono text-sm"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-ink-muted leading-snug">
+                        Never exposed to browsers or public API responses.
+                      </span>
+                      {metaAdmin?.capiTokenSource === "db" && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClearCapiToken((v) => !v);
+                            setCapiTokenDraft("");
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-crimson hover:underline cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {clearCapiToken ? "Undo clear" : "Remove token"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <label className="block space-y-1.5 min-w-0">
+                    <span className="block text-sm font-semibold text-ink">Test Event Code (optional)</span>
+                    <input
+                      type="text"
+                      value={testEventCodeDraft}
+                      onChange={(e) => setTestEventCodeDraft(e.target.value)}
+                      placeholder="e.g. TEST12345"
+                      className="input-field font-mono text-sm"
+                    />
+                    <span className="block text-xs text-ink-muted leading-snug">
+                      Use temporarily while verifying in Events Manager &rarr; Test Events. Clear before live ads.
+                    </span>
+                  </label>
+                </div>
+              </section>
+
+              {/* Testing & Delivery Logs */}
+              <section className="card-surface p-5 sm:p-6 space-y-5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-2xl font-semibold text-emerald-deep">
+                      Test Events &amp; Server Logs
+                    </h2>
+                    <p className="text-xs text-ink-muted mt-0.5">
+                      Fire live verification events to confirm both Browser Pixel and Server CAPI delivery.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={metaLogsLoading}
+                    onClick={() => void loadMetaLogs()}
+                    className="btn-secondary btn-sm shrink-0"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${metaLogsLoading ? "animate-spin" : ""}`} />
+                    Refresh
+                  </button>
+                </div>
+
+                {/* Browser Pixel test buttons */}
+                <div className="space-y-2">
+                  <div className="text-xs font-bold uppercase tracking-wide text-ink-muted">
+                    Browser Pixel Tests
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {PIXEL_TEST_EVENTS.map((ev) => (
+                      <button
+                        key={ev.name}
+                        type="button"
+                        onClick={() => handleTestBrowserPixel(ev.name)}
+                        className="btn-secondary btn-sm text-xs"
+                      >
+                        Test {ev.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Server CAPI test sender */}
+                <div className="rounded-xl bg-ivory border border-border-warm p-4 space-y-3">
+                  <div className="text-xs font-bold uppercase tracking-wide text-ink-muted">
+                    Server CAPI Test Event
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <select
+                      value={capiTestEvent}
+                      onChange={(e) => setCapiTestEvent(e.target.value as MetaEventName)}
+                      className="input-field !min-h-[44px] sm:flex-1 text-sm font-semibold"
+                    >
+                      {PIXEL_TEST_EVENTS.map((ev) => (
+                        <option key={ev.name} value={ev.name}>
+                          {ev.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={capiTestBusy}
+                      onClick={() => void handleSendCapiTest()}
+                      className="btn-primary !min-h-[44px] shrink-0"
+                    >
+                      {capiTestBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                      {capiTestBusy ? "Sending…" : "Send Server Test"}
+                    </button>
+                  </div>
+                  {capiTestResult && (
+                    <AlertBanner tone={capiTestResult.ok ? "success" : "error"}>
+                      <span className="break-words">{capiTestResult.responseSummary}</span>
+                    </AlertBanner>
+                  )}
+                </div>
+
+                {/* Recent Delivery Feed */}
+                <div className="space-y-2.5">
+                  <div className="text-xs font-bold uppercase tracking-wide text-ink-muted">
+                    Recent CAPI Deliveries ({metaLogs.length})
+                  </div>
+                  {metaLogs.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-border-warm bg-ivory/60 px-4 py-6 text-center text-sm text-ink-muted">
+                      No server events logged yet. Save your Pixel ID &amp; token, then send a test event above.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {metaLogs.map((log) => (
+                        <div
+                          key={log.id}
+                          className="rounded-xl border border-border-warm bg-ivory px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded-full px-2 py-0.5 font-bold uppercase text-[10px] border ${
+                                  log.status === "sent"
+                                    ? "bg-emerald-soft text-emerald-deep border-border-emerald"
+                                    : log.status === "failed"
+                                      ? "bg-crimson-soft text-crimson border-crimson/20"
+                                      : "bg-gold-soft text-gold-ink border-border-gold"
+                                }`}
+                              >
+                                {log.status}
+                              </span>
+                              <span className="font-bold text-ink">{log.event_name}</span>
+                              {log.is_test === 1 && (
+                                <span className="rounded-full bg-sand px-1.5 py-0.5 text-[10px] font-bold text-ink-body">
+                                  TEST
+                                </span>
+                              )}
+                              {log.value_ngn ? (
+                                <span className="num font-semibold text-emerald-deep">
+                                  {formatNgn(log.value_ngn)}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="font-mono text-[11px] text-ink-muted break-all">
+                              {log.event_id}
+                              {log.http_status ? ` · HTTP ${log.http_status}` : ""}
+                            </div>
+                            {log.response_summary && (
+                              <div className="text-[11px] text-ink-body break-words">
+                                {log.response_summary}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-ink-muted shrink-0 num">
+                            {formatReadableDate(log.created_at)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
         </div>
       )}
 
@@ -777,6 +1362,8 @@ export function SystemConfigPage() {
             <div className="min-w-0 text-sm font-semibold leading-snug break-words">
               {invalidSplitTier ? (
                 <span className="text-[#F6C8C8]">Fix {invalidSplitTier} split (100%)</span>
+              ) : invalidMetaPixelId ? (
+                <span className="text-[#F6C8C8]">Fix Meta Pixel ID (digits only)</span>
               ) : (
                 <span>Unsaved changes</span>
               )}
@@ -792,7 +1379,7 @@ export function SystemConfigPage() {
               </button>
               <button
                 type="button"
-                disabled={saving || Boolean(invalidSplitTier)}
+                disabled={saving || Boolean(invalidSplitTier) || invalidMetaPixelId}
                 onClick={() => void handleSave()}
                 className="min-h-[44px] rounded-xl px-4 py-2 text-xs font-bold bg-gold-cta hover:bg-gold-cta-hover disabled:opacity-50 cursor-pointer inline-flex items-center gap-1.5"
               >

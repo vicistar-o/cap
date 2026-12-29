@@ -8,13 +8,14 @@ export const NO_STORE_HEADERS = {
   Expires: "0",
 } as const;
 
-/** Attach strict security headers on every response (no-store + no-referrer on /api/*) */
+/** Attach strict security headers on every response (no-store + no-referrer on /api/*; origin-safe referrer on HTML for Meta Pixel EMQ) */
 export async function securityHeadersMiddleware(c: AppContext, next: AppNext) {
   await next();
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
-  c.header("Referrer-Policy", "no-referrer");
-  if (new URL(c.req.url).pathname.startsWith("/api/")) {
+  const isApi = new URL(c.req.url).pathname.startsWith("/api/");
+  c.header("Referrer-Policy", isApi ? "no-referrer" : "strict-origin-when-cross-origin");
+  if (isApi) {
     c.header("Cache-Control", "no-store, private");
     c.header("CDN-Cache-Control", "no-store");
     c.header("Cloudflare-CDN-Cache-Control", "no-store");

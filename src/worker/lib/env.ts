@@ -15,6 +15,20 @@ export function isKorapayPayoutLive(env: Env): boolean {
   return env.KORAPAY_PAYOUT_LIVE === "true";
 }
 
+export function getEnvMetaCapiToken(env: Env): string {
+  return (env as { META_CAPI_ACCESS_TOKEN?: string }).META_CAPI_ACCESS_TOKEN?.trim() || "";
+}
+
+/** Run async side-effects via waitUntil when available, falling back cleanly in unit tests */
+export function scheduleBackground(c: AppContext, promise: Promise<unknown>): void {
+  const safe = promise.catch((err) => logError("background_task_failed", err));
+  try {
+    c.executionCtx.waitUntil(safe);
+  } catch {
+    void safe;
+  }
+}
+
 /** Prefer optional APP_BASE_URL override when set; otherwise derive dynamically from the request origin */
 export function getPublicBaseUrl(env: Env, fallbackRequestUrl: string): string {
   const configured = (env as { APP_BASE_URL?: string }).APP_BASE_URL?.trim();

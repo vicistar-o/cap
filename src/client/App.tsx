@@ -1,9 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppUpdateWatcher } from "./components/AppUpdateWatcher";
 import { Layout } from "./components/Layout";
 import { ActiveMemberRoute, GuestOnlyRoute, NotFoundPage, OperatorRoute, ProtectedRoute } from "./components/RouteGuards";
 import { ErrorBoundary, ScrollToTop } from "./components/ui/ErrorBoundary";
+import { captureMetaAttributionFromUrl } from "./lib/metaAttribution";
+import { trackMetaPageView } from "./lib/metaPixel";
 import { captureReferralFromSearch } from "./lib/referral";
 import { SystemConfigPage } from "./pages/admin/SystemConfigPage";
 import { TelemetryPage } from "./pages/admin/TelemetryPage";
@@ -23,13 +25,25 @@ import { ProfilePage } from "./pages/ProfilePage";
 import { TransparencyPage } from "./pages/TransparencyPage";
 import { WalletPage } from "./pages/WalletPage";
 
-function ReferralCapture() {
-  const { search } = useLocation();
+function GlobalParamAndPixelTracker() {
+  const { pathname, search } = useLocation();
+  const initialMountRef = useRef(true);
+
   useEffect(() => {
     if (search) {
       captureReferralFromSearch(search);
+      captureMetaAttributionFromUrl(search);
     }
   }, [search]);
+
+  useEffect(() => {
+    if (initialMountRef.current) {
+      initialMountRef.current = false;
+      return;
+    }
+    trackMetaPageView();
+  }, [pathname]);
+
   return null;
 }
 
@@ -37,7 +51,7 @@ export default function App() {
   return (
     <>
       <AppUpdateWatcher />
-      <ReferralCapture />
+      <GlobalParamAndPixelTracker />
       <ErrorBoundary>
         <ScrollToTop />
         <Layout>

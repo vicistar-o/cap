@@ -907,3 +907,22 @@ memberRoutes.post("/telemetry", async (c) => {
   const result = await ingestMemberTelemetryBatch(c.env.DB, member.id, parsed.data.events, ua);
   return c.json({ ok: true, ...result });
 });
+
+/** Recent completed payments (48h lookback) for browser Purchase Pixel reconciliation */
+memberRoutes.get("/recent-payments", async (c) => {
+  const member = c.get("member")!;
+  const sinceIso = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+  const res = await c.env.DB.prepare(
+    `SELECT id, reference, purpose, target_tier, amount_ngn, verified_at, created_at
+     FROM payment_transactions
+     WHERE member_id = ?
+       AND status = 'success'
+       AND COALESCE(verified_at, created_at) >= ?
+     ORDER BY COALESCE(verified_at, created_at) DESC
+     LIMIT 10`,
+  )
+    .bind(member.id, sinceIso)
+    .all();
+
+  return c.json({ payments: res.results ?? [] });
+});

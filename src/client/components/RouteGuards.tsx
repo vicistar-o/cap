@@ -2,6 +2,7 @@ import React from "react";
 import { Link, Navigate, useLocation, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Compass, LogOut, ShieldAlert } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { useMetaConversionSync } from "../hooks/useMetaConversionSync";
 import { getSafeRedirectPath } from "../lib/navigation";
 import { PageLoadingSkeleton } from "./ui/AsyncState";
 
@@ -22,6 +23,7 @@ export function GuestOnlyRoute({ children }: { children: React.ReactNode }) {
 export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { member, loading, logout } = useAuth();
   const location = useLocation();
+  useMetaConversionSync(member);
 
   if (loading) {
     return <PageLoadingSkeleton message="Loading your account..." />;

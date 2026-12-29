@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, Check, CheckCircle2, Eye, EyeOff, Handshake, Loa
 import { sanitizeReferralCode } from "../../shared/format";
 import { getMonthShortLabel, getTimeGreeting } from "../../shared/nigeria";
 import { formatNigerianPhone, normalizeNigerianPhone } from "../../shared/phone";
+import type { MemberMe } from "../../shared/types";
 import { NigerianPhoneInput } from "../components/NigerianPhoneInput";
 import { PasswordInput } from "../components/PasswordInput";
 import { BirthMonthStep, BirthYearStep } from "../components/signup/BirthDatePicker";
@@ -14,6 +15,12 @@ import { AlertBanner } from "../components/ui/AlertBanner";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, apiFetch } from "../lib/api";
 import { triggerHaptic } from "../lib/haptics";
+import { getMetaAttributionPayload } from "../lib/metaAttribution";
+import {
+  setMetaAdvancedMatching,
+  trackMetaCompleteRegistration,
+  trackMetaLead,
+} from "../lib/metaPixel";
 import {
   clearStoredReferralCode,
   clearStoredReferralCodeIfMatches,
@@ -101,6 +108,7 @@ export function JoinPage() {
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const guardActiveRef = useRef(false);
   const programmaticBackRef = useRef(false);
+  const leadTrackedRef = useRef(false);
   const submitPhaseRef = useRef<"idle" | "creating" | "ready">("idle");
   const stageTimerRef = useRef<number | null>(null);
   const finishTimerRef = useRef<number | null>(null);
@@ -128,6 +136,12 @@ export function JoinPage() {
     }
   }, []);
   useEffect(() => clearSubmitTimers, [clearSubmitTimers]);
+  useEffect(() => {
+    if (!leadTrackedRef.current) {
+      leadTrackedRef.current = true;
+      trackMetaLead();
+    }
+  }, []);
   const submittingRef = useRef(false);
 
   const greeting = useMemo(() => getTimeGreeting(), []);
@@ -329,7 +343,7 @@ export function JoinPage() {
 
     try {
       const canonicalPhone = normalizeNigerianPhone(phone) ?? phone.trim();
-      const res = await apiFetch<{ ok: boolean; member: Parameters<typeof setMember>[0] }>("/api/auth/join", {
+      const res = await apiFetch<{ ok: boolean; member: MemberMe }>("/api/auth/join", {
         body: {
           phone: canonicalPhone,
           password,
@@ -340,6 +354,7 @@ export function JoinPage() {
           stateOfResidence,
           cityState: stateOfResidence || "Nigeria",
           referralCode: cleanReferralCode || undefined,
+          metaAttribution: getMetaAttributionPayload(),
         },
       });
       const remainingFloor = Math.max(0, 720 - (Date.now() - startedAt));
@@ -352,6 +367,8 @@ export function JoinPage() {
         setSubmitPhase("ready");
         triggerHaptic("success");
         clearStoredReferralCode();
+        setMetaAdvancedMatching(res.member);
+        trackMetaCompleteRegistration(res.member.id, res.member);
         navTimerRef.current = window.setTimeout(() => {
           setMember(res.member);
           navigate("/dashboard", { replace: true });
