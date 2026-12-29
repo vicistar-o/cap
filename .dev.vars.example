@@ -1,0 +1,5 @@
+# Copy this file to .dev.vars for local development.
+# NEVER commit real secrets to source control.
+KORAPAY_PUBLIC_KEY=
+KORAPAY_SECRET_KEY=
+SESSION_PEPPER=
