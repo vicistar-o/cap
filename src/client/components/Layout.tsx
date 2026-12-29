@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
-  Award,
   BookOpen,
   ChevronDown,
   Home,
@@ -13,22 +12,18 @@ import {
   X,
 } from "lucide-react";
 import { sanitizeReferralCode } from "../../shared/format";
-import { PROGRAM_RULES, formatNgn } from "../../shared/tiers";
 import { useAuth } from "../context/AuthContext";
-import { useSystemConfig } from "../context/ConfigContext";
 import { getJoinHref, useStoredReferralCode } from "../lib/referral";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { SealMark, TierBadge } from "./SealMark";
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const { member, logout } = useAuth();
-  const { config } = useSystemConfig();
   const location = useLocation();
   const storedRef = useStoredReferralCode();
   const searchParams = new URLSearchParams(location.search);
   const urlRef = sanitizeReferralCode(searchParams.get("ref") || searchParams.get("referral"));
   const joinHref = getJoinHref(urlRef.length >= 3 ? urlRef : storedRef, false);
-  const minPayoutNgn = config?.rules.minPayoutNgn ?? PROGRAM_RULES.MIN_PAYOUT_NGN;
   const isAdminRoute = location.pathname.startsWith("/operator");
   const isActiveMember = member?.status === "active";
   const isAuthPage =
@@ -95,7 +90,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 Community Agent Program
               </div>
               <div className="hidden sm:block text-sm text-ink-muted font-medium truncate">
-                The hand that works. The hand that earns.
+                The hand that works. The hand that builds.
               </div>
             </div>
           </Link>
@@ -314,7 +309,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
         )}
       </header>
 
-      <main className={`flex-1 ${isActiveMember ? "pb-20 lg:pb-0" : ""}`}>{children}</main>
+      <main id="main-content" className={`flex-1 ${isActiveMember ? "pb-20 lg:pb-0" : ""}`}>{children}</main>
 
       <MobileBottomNav />
 
@@ -327,8 +322,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <div className="font-display font-bold text-lg text-white">Community Agent Program</div>
             </div>
             <p className="text-sm leading-relaxed text-[#CFD8D3]">
-              A dignified cooperation circle built for Nigerians aged 51 and above — traders, retirees, church
-              fellowships, and market associations.
+              A dignified digital community network built for adults across Nigeria — traders, artisans,
+              small-business owners, and local community groups.
             </p>
           </div>
 
@@ -350,25 +345,27 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   Join a Circle
                 </Link>
                 <Link to="/login" className="block hover:text-white hover:underline py-0.5">
-                  Returning Agent Sign In
+                  Returning Member Sign In
                 </Link>
               </>
             )}
           </div>
 
-          <div className="space-y-2.5 text-sm text-[#CFD8D3]">
-            <div className="font-semibold text-white uppercase tracking-wider text-xs mb-3">Our Promise</div>
-            <div className="flex items-center gap-2">
-              <Award className="w-4 h-4 text-gold-highlight shrink-0" />
-              <span>Wednesday payday · {formatNgn(minPayoutNgn)} minimum</span>
-            </div>
-            <div className="flex items-center gap-2">
+          <div className="space-y-2 text-sm text-[#CFD8D3]">
+            <div className="font-semibold text-white uppercase tracking-wider text-xs mb-3">Trust &amp; Legal</div>
+            <Link to="/privacy" className="block hover:text-white hover:underline py-0.5">
+              Privacy Policy
+            </Link>
+            <Link to="/terms" className="block hover:text-white hover:underline py-0.5">
+              Terms of Participation
+            </Link>
+            <Link to="/transparency" className="block hover:text-white hover:underline py-0.5">
+              Community Standards
+            </Link>
+            <div className="pt-2 flex items-center gap-2 text-xs text-[#A5B8B0]">
               <ShieldCheck className="w-4 h-4 text-gold-highlight shrink-0" />
-              <span>Open rules · Verified member standing</span>
+              <span>One phone number = one verified Member ID.</span>
             </div>
-            <p className="pt-1 text-xs text-[#A5B8B0]">
-              Payments powered by Korapay (NGN bank transfer &amp; card). One phone number = one Agent ID.
-            </p>
           </div>
         </div>
       </footer>

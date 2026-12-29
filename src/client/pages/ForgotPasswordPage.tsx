@@ -396,12 +396,23 @@ export function ForgotPasswordPage() {
         </div>
       </div>
 
-      <p className="mt-4 text-sm text-ink-muted text-center">
-        Remembered your password?{" "}
-        <Link to="/login" className="font-semibold text-emerald-deep underline underline-offset-4">
-          Sign in
-        </Link>
-      </p>
+      <div className="mt-4 space-y-2 text-center">
+        <p className="text-sm text-ink-muted">
+          Remembered your password?{" "}
+          <Link to="/login" className="font-semibold text-emerald-deep underline underline-offset-4">
+            Sign in
+          </Link>
+        </p>
+        <p className="text-xs text-ink-muted">
+          <Link to="/privacy" className="hover:text-emerald-deep underline underline-offset-2">
+            Privacy Policy
+          </Link>
+          {" · "}
+          <Link to="/terms" className="hover:text-emerald-deep underline underline-offset-2">
+            Terms of Participation
+          </Link>
+        </p>
+      </div>
     </div>
   );
 }

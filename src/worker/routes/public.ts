@@ -13,12 +13,20 @@ export const publicRoutes = new Hono<AppEnv>();
 publicRoutes.get("/config", async (c) => {
   const config = await getSystemConfig(c.env.DB);
   return c.json({
-    ...config,
+    metaTracking: {
+      pixelEnabled: config.metaTracking.pixelEnabled,
+      pixelId: config.metaTracking.pixelId,
+      domainVerification: config.metaTracking.domainVerification,
+      iabBreakoutEnabled: config.metaTracking.iabBreakoutEnabled,
+    },
     publicBaseUrl: getPublicBaseUrl(c.env, c.req.url),
   });
 });
 
 publicRoutes.get("/overview", async (c) => {
+  if (!c.get("member")) {
+    return c.json({ error: "Please sign in first." }, 401);
+  }
   const db = c.env.DB;
   const now = new Date();
   const weekKey = getWatWeekKey(now);
@@ -97,7 +105,7 @@ publicRoutes.get("/directory", async (c) => {
   const nowIso = new Date().toISOString();
 
   let sql = `
-    SELECT id, member_code, full_name, age_bracket, city_state, circle_type, circle_name,
+    SELECT id, full_name, city_state, circle_type, circle_name,
            business_name, business_category, tier, referral_code, directory_boost_until, activated_at
     FROM members
     WHERE status = 'active' AND directory_listed = 1
@@ -109,8 +117,9 @@ publicRoutes.get("/directory", async (c) => {
     params.push(circle);
   }
   if (q && q.length > 0) {
-    const like = `%${q}%`;
-    sql += ` AND (full_name LIKE ? OR city_state LIKE ? OR business_name LIKE ? OR circle_name LIKE ? OR business_category LIKE ?)`;
+    const escaped = q.slice(0, 80).replace(/[\\%_]/g, "\\$&");
+    const like = `%${escaped}%`;
+    sql += ` AND (full_name LIKE ? ESCAPE '\\' OR city_state LIKE ? ESCAPE '\\' OR business_name LIKE ? ESCAPE '\\' OR circle_name LIKE ? ESCAPE '\\' OR business_category LIKE ? ESCAPE '\\')`;
     params.push(like, like, like, like, like);
   }
 

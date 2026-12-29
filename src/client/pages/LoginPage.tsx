@@ -131,11 +131,22 @@ export function LoginPage() {
             )}
           </button>
 
-          <div className="text-center text-sm text-ink-muted pt-3 border-t border-sand">
-            New here?{" "}
-            <Link to={getJoinHref(storedRef, false)} className="text-emerald-deep font-semibold underline underline-offset-4">
-              Create your account
-            </Link>
+          <div className="text-center text-sm text-ink-muted pt-3 border-t border-sand space-y-2">
+            <p>
+              New here?{" "}
+              <Link to={getJoinHref(storedRef, false)} className="text-emerald-deep font-semibold underline underline-offset-4">
+                Create your account
+              </Link>
+            </p>
+            <p className="text-xs">
+              <Link to="/privacy" className="hover:text-emerald-deep underline underline-offset-2">
+                Privacy Policy
+              </Link>
+              {" · "}
+              <Link to="/terms" className="hover:text-emerald-deep underline underline-offset-2">
+                Terms of Participation
+              </Link>
+            </p>
           </div>
         </form>
       </div>

@@ -472,4 +472,50 @@ describe("Web Crypto Security & Korapay Signature", () => {
     ]);
     expect(cleanBankName("  Access Yello &amp; Beta  ")).toBe("Access Yello & Beta");
   });
+
+  it("keeps public Meta-crawled pages free of MLM, income/payout, currency, and age-callout triggers", () => {
+    const publicFiles = [
+      "index.html",
+      "src/client/pages/HomePage.tsx",
+      "src/client/pages/TransparencyPage.tsx",
+      "src/client/pages/PrivacyPage.tsx",
+      "src/client/pages/TermsPage.tsx",
+      "src/client/components/Layout.tsx",
+      "src/client/lib/androidBreakout.ts",
+    ];
+    const forbidden = [
+      "₦",
+      "wednesday",
+      "payday",
+      "payout",
+      "capital stake",
+      "direct cash",
+      "same-day cash",
+      "growth lock",
+      "korapay",
+      "aged 51",
+      "51 and above",
+      "your age is respected",
+      "people our age",
+      "yours never leaves empty",
+      "10 friends",
+      "anchoredtierselector",
+      "guaranteed",
+      "passive income",
+      "risk-free",
+      "double your money",
+      "90 days",
+      "refundable",
+    ];
+    const violations: string[] = [];
+    for (const relPath of publicFiles) {
+      const content = readFileSync(resolve(relPath), "utf8").toLowerCase();
+      for (const phrase of forbidden) {
+        if (content.includes(phrase)) {
+          violations.push(`${relPath} contains "${phrase}"`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
 });

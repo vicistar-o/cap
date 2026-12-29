@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { MapPin, Search, Share2, Sparkles, Store } from "lucide-react";
-import { formatAgeLabel } from "../../shared/format";
 import { buildWhatsAppUrl } from "../../shared/labels";
 import { CIRCLE_TYPES } from "../../shared/tiers";
 import type { MemberPublicProfile } from "../../shared/types";
@@ -20,16 +19,24 @@ export function DirectoryPage() {
   const [members, setMembers] = useState<MemberPublicProfile[]>([]);
   const [circle, setCircle] = useState<string>("");
   const [search, setSearch] = useState<string>("");
+  const [debouncedSearch, setDebouncedSearch] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [now] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   const load = () => {
     setLoading(true);
     setError(null);
     const params = new URLSearchParams();
     if (circle) params.set("circle", circle);
-    if (search.trim()) params.set("q", search.trim());
+    if (debouncedSearch) params.set("q", debouncedSearch);
 
     void apiFetch<{ members: MemberPublicProfile[] }>(`/api/public/directory?${params.toString()}`)
       .then((res) => setMembers(res.members))
@@ -44,7 +51,7 @@ export function DirectoryPage() {
     let cancelled = false;
     const params = new URLSearchParams();
     if (circle) params.set("circle", circle);
-    if (search.trim()) params.set("q", search.trim());
+    if (debouncedSearch) params.set("q", debouncedSearch);
 
     void apiFetch<{ members: MemberPublicProfile[] }>(`/api/public/directory?${params.toString()}`)
       .then((res) => {
@@ -65,7 +72,7 @@ export function DirectoryPage() {
     return () => {
       cancelled = true;
     };
-  }, [circle, search]);
+  }, [circle, debouncedSearch]);
 
   const clearFilters = () => {
     setLoading(true);
@@ -79,7 +86,7 @@ export function DirectoryPage() {
       <PageHeader
         eyebrow="Real Faces · Real Shops"
         title="Member Shops Directory"
-        subtitle="Support verified Agents and Elders across Nigeria. Spend credits on your dashboard to feature your shop at the top for 7 days."
+        subtitle="Support active community members across Nigeria. Feature your shop at the top for 7 days from your member dashboard."
         actions={
           member && (
             <Link to="/profile" className="btn-secondary btn-sm">
@@ -178,19 +185,18 @@ export function DirectoryPage() {
                         </span>
                       )}
                     </div>
-                    <span className="text-sm text-ink-muted">{formatAgeLabel(m.age_bracket)}</span>
                   </div>
 
                   <div>
-                    <h3 className="font-display text-xl font-semibold text-ink leading-snug">{m.full_name}</h3>
-                    {m.circle_name && <div className="text-sm font-medium text-emerald-deep mt-0.5">{m.circle_name}</div>}
+                    <h3 className="font-display text-xl font-semibold text-ink leading-snug break-words">{m.full_name}</h3>
+                    {m.circle_name && <div className="text-sm font-medium text-emerald-deep mt-0.5 break-words">{m.circle_name}</div>}
                   </div>
 
                   {m.business_name && (
                     <div className="rounded-xl bg-ivory border border-border-warm p-3 flex items-start gap-2.5">
                       <Store className="w-5 h-5 text-gold-ink shrink-0 mt-0.5" />
                       <div className="min-w-0">
-                        <div className="font-semibold text-base text-ink truncate">{m.business_name}</div>
+                        <div className="font-semibold text-base text-ink break-words">{m.business_name}</div>
                         {m.business_category && <div className="text-sm text-ink-muted">{m.business_category}</div>}
                       </div>
                     </div>
@@ -198,9 +204,9 @@ export function DirectoryPage() {
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-sand text-sm text-ink-muted">
-                  <span className="inline-flex items-center gap-1.5 truncate">
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
                     <MapPin className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{m.city_state}</span>
+                    <span className="break-words">{m.city_state}</span>
                   </span>
                   <a
                     href={buildWhatsAppUrl(shareShop)}

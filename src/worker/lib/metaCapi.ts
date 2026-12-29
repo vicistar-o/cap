@@ -70,6 +70,33 @@ function normalizeStateForMeta(raw?: string | null): string {
   return raw.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 32);
 }
 
+const META_NAME_HONORIFICS = new Set([
+  "mr",
+  "mrs",
+  "miss",
+  "ms",
+  "dr",
+  "prof",
+  "chief",
+  "elder",
+  "pastor",
+  "rev",
+  "alhaji",
+  "alhaja",
+  "hajiya",
+  "mallam",
+  "malam",
+  "madam",
+  "mama",
+  "baba",
+  "iya",
+  "eng",
+  "engr",
+  "hon",
+  "sir",
+  "lady",
+]);
+
 /** Build hashed & raw Meta Conversions API user_data for highest Event Match Quality */
 export async function buildMetaUserData(input: MetaCapiUserInput): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
@@ -81,11 +108,13 @@ export async function buildMetaUserData(input: MetaCapiUserInput): Promise<Recor
     out.em = [await sha256HexLower(input.email.trim().toLowerCase())];
   }
 
-  const nameTokens = (input.fullName || "")
+  const rawTokens = (input.fullName || "")
     .trim()
     .split(/\s+/)
     .map((t) => t.replace(/[^a-zA-Z]/g, "").toLowerCase())
     .filter(Boolean);
+  const strippedTokens = rawTokens.filter((t) => !META_NAME_HONORIFICS.has(t));
+  const nameTokens = strippedTokens.length > 0 ? strippedTokens : rawTokens;
   if (nameTokens.length >= 1) out.fn = [await sha256HexLower(nameTokens[0])];
   if (nameTokens.length >= 2) out.ln = [await sha256HexLower(nameTokens[nameTokens.length - 1])];
 

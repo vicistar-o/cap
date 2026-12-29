@@ -17,6 +17,7 @@ import {
   type MetaEventName,
   type MetaTrackingPublicConfig,
 } from "../../shared/meta";
+import { getMetaAttributionPayload } from "./metaAttribution";
 
 declare global {
   interface Window {
@@ -138,17 +139,46 @@ function loadFbScript(): void {
   }
 }
 
+const META_NAME_HONORIFICS = new Set([
+  "mr",
+  "mrs",
+  "miss",
+  "ms",
+  "dr",
+  "prof",
+  "chief",
+  "elder",
+  "pastor",
+  "rev",
+  "alhaji",
+  "alhaja",
+  "hajiya",
+  "mallam",
+  "malam",
+  "madam",
+  "mama",
+  "baba",
+  "iya",
+  "eng",
+  "engr",
+  "hon",
+  "sir",
+  "lady",
+]);
+
 function buildAdvancedMatchingPayload(member?: MetaMemberMatchInput | null): Record<string, string> {
   if (!member) return {};
   const out: Record<string, string> = { country: "ng" };
   const digits = (member.phone_e164 || "").replace(/\D/g, "");
   if (digits) out.ph = digits;
   if (member.email?.trim()) out.em = member.email.trim().toLowerCase();
-  const tokens = (member.full_name || "")
+  const rawTokens = (member.full_name || "")
     .trim()
     .split(/\s+/)
     .map((t) => t.replace(/[^a-zA-Z]/g, "").toLowerCase())
     .filter(Boolean);
+  const strippedTokens = rawTokens.filter((t) => !META_NAME_HONORIFICS.has(t));
+  const tokens = strippedTokens.length > 0 ? strippedTokens : rawTokens;
   if (tokens.length >= 1) out.fn = tokens[0];
   if (tokens.length >= 2) out.ln = tokens[tokens.length - 1];
   if (member.gender === "female") out.ge = "f";
@@ -261,6 +291,20 @@ function sendBeaconImage(url: string): void {
   }
 }
 
+function getSanitizedLocationHref(): string {
+  try {
+    const u = new URL(window.location.href);
+    for (const k of ["ref", "referral", "reference", "token"]) {
+      u.searchParams.delete(k);
+    }
+    return u.toString();
+  } catch {
+    return window.location.origin + window.location.pathname;
+  }
+}
+
+let beaconEventCounter = 0;
+
 function sendFallbackPixelBeacon(
   pixelId: string,
   eventName: string,
@@ -269,10 +313,11 @@ function sendFallbackPixelBeacon(
 ): void {
   if (typeof window === "undefined") return;
   try {
+    beaconEventCounter += 1;
     const params = new URLSearchParams();
     params.set("id", pixelId);
     params.set("ev", eventName);
-    params.set("dl", window.location.href);
+    params.set("dl", getSanitizedLocationHref());
     params.set("rl", document.referrer || "");
     params.set("if", "false");
     params.set("ts", String(Date.now()));
@@ -281,11 +326,13 @@ function sendFallbackPixelBeacon(
         params.set(`cd[${k}]`, Array.isArray(v) ? JSON.stringify(v) : String(v));
       });
     }
+    const attr = getMetaAttributionPayload();
+    if (attr.fbc) params.set("fbc", attr.fbc);
+    if (attr.fbp) params.set("fbp", attr.fbp);
     params.set("sw", String(window.screen?.width || 0));
     params.set("sh", String(window.screen?.height || 0));
-    params.set("v", "2.9.179");
     params.set("r", "stable");
-    params.set("ec", "1");
+    params.set("ec", String(beaconEventCounter));
     params.set("it", String(Date.now()));
     if (eventID) params.set("eid", eventID);
 

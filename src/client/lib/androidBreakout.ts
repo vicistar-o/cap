@@ -1,7 +1,7 @@
 // Android Facebook/Instagram In-App Browser -> Native Google Chrome Breakout
 // Modeled on Viketa's battle-tested breakout flow and themed for Community Agent Program.
 // Preserves all URL query params (fbclid, ref, utm_*, step) and eliminates Meta WebView
-// drop-offs and RAM kills during bank-app switches and Korapay checkout.
+// drop-offs and RAM kills when switching apps on Android.
 
 import type { MetaTrackingPublicConfig } from "../../shared/meta";
 
@@ -148,7 +148,12 @@ export function attemptAndroidChromeBreakout(): boolean {
  */
 export function renderBreakoutBridgeScreen(root: HTMLElement): void {
   const intentUrl = buildChromeIntentUrl();
-  const safeHref = intentUrl.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const safeHref = intentUrl
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 
   root.innerHTML = `
     <div style="min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;background:#FAF7F1;color:#14221C;font-family:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;text-align:center;">
@@ -166,7 +171,7 @@ export function renderBreakoutBridgeScreen(root: HTMLElement): void {
           Opening in Google Chrome…
         </h1>
         <p style="font-size:15px;line-height:1.55;color:#4E5C56;margin:0 0 24px;">
-          Switching to Chrome so your setup and bank verification stay safe.
+          Switching to Chrome for the smoothest, clearest experience on your phone.
         </p>
 
         <a href="${safeHref}" style="display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;width:100%;box-sizing:border-box;border-radius:16px;background:#0E4B3A;color:#FFFFFF;font-size:16px;font-weight:700;text-decoration:none;box-shadow:0 10px 24px -10px rgba(14,75,58,0.45);margin-bottom:12px;">

@@ -72,7 +72,7 @@ export function BirthYearStep({
               onContinue();
             }
           }}
-          placeholder="e.g. 1964"
+          placeholder="e.g. 1984"
           className="input-field !text-2xl !font-bold tracking-[0.18em] text-center num !min-h-[58px]"
         />
 
@@ -82,7 +82,7 @@ export function BirthYearStep({
           </p>
         ) : (
           <p className="text-xs text-ink-muted">
-            Type the 4-digit year you were born (for example, <span className="font-mono font-semibold text-ink">1964</span>).
+            Type the 4-digit year you were born (for example, <span className="font-mono font-semibold text-ink">1984</span>).
           </p>
         )}
       </div>

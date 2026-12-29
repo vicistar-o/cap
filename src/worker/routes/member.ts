@@ -7,7 +7,7 @@ import { maskAccountLast4 } from "../../shared/telemetry";
 import { getNextWednesdayWat, getWatDateString, getWatWeekKey } from "../../shared/schedule";
 import { getNigerianBankNameByCode } from "../lib/banks";
 import { getSystemConfig } from "../lib/config";
-import { type AppEnv, logError, logInfo } from "../lib/env";
+import { type AppEnv, getPublicBaseUrl, logError, logInfo } from "../lib/env";
 import { KorapayClient } from "../lib/korapay";
 import { ingestMemberTelemetryBatch, recordServerTelemetryEvent, telemetryBatchSchema } from "../lib/telemetry";
 import {
@@ -24,6 +24,14 @@ import { requireAuth } from "./auth";
 
 export const memberRoutes = new Hono<AppEnv>();
 memberRoutes.use("*", requireAuth);
+
+memberRoutes.get("/config", async (c) => {
+  const config = await getSystemConfig(c.env.DB);
+  return c.json({
+    ...config,
+    publicBaseUrl: getPublicBaseUrl(c.env, c.req.url),
+  });
+});
 
 memberRoutes.get("/dashboard", async (c) => {
   const member = c.get("member")!;

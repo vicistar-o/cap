@@ -46,7 +46,7 @@ const STEP_META: Record<SignUpStep, { eyebrow: string; title: string; subtitle: 
   birthYear: {
     eyebrow: "Step 3 · Year born",
     title: "What year were you born?",
-    subtitle: "Type the 4 numbers of the year you were born, like 1964.",
+    subtitle: "Type the 4 numbers of the year you were born, like 1984.",
   },
   birthMonth: {
     eyebrow: "Step 4 · Month born",
@@ -136,12 +136,6 @@ export function JoinPage() {
     }
   }, []);
   useEffect(() => clearSubmitTimers, [clearSubmitTimers]);
-  useEffect(() => {
-    if (!leadTrackedRef.current) {
-      leadTrackedRef.current = true;
-      trackMetaLead();
-    }
-  }, []);
   const submittingRef = useRef(false);
 
   const greeting = useMemo(() => getTimeGreeting(), []);
@@ -619,7 +613,13 @@ export function JoinPage() {
                   setGender(g);
                   scrollToActionButton();
                 }}
-                onContinue={() => setStep("name")}
+                onContinue={() => {
+                  if (!leadTrackedRef.current) {
+                    leadTrackedRef.current = true;
+                    trackMetaLead();
+                  }
+                  setStep("name");
+                }}
               />
             </div>
           )}
@@ -647,7 +647,7 @@ export function JoinPage() {
                       handleNameContinue();
                     }
                   }}
-                  placeholder="For example: Mama Ade or Tunde"
+                  placeholder="For example: Funke or Tunde"
                   className="input-field !text-lg !font-semibold"
                 />
                 <p className="text-xs text-ink-muted">You can add your full name or shop name later.</p>
@@ -881,15 +881,28 @@ export function JoinPage() {
                 </button>
               )}
 
-              {/* Primary CTA row — crisp single-line button, never wraps */}
+              {/* Calm legal acceptance note directly on final step */}
+              <p className="text-xs text-ink-muted text-center leading-relaxed">
+                By creating an account, you agree to our{" "}
+                <Link to="/terms" target="_blank" rel="noreferrer" className="text-emerald-deep font-semibold underline underline-offset-2">
+                  Terms of Participation
+                </Link>{" "}
+                and{" "}
+                <Link to="/privacy" target="_blank" rel="noreferrer" className="text-emerald-deep font-semibold underline underline-offset-2">
+                  Privacy Policy
+                </Link>
+                .
+              </p>
+
+              {/* Primary CTA row — crisp single-line button, wraps safely on 320px screens */}
               <div className="flex items-center gap-2.5 pt-1">
-                <button type="button" disabled={busy} onClick={handleBack} className="btn-secondary shrink-0 px-4 whitespace-nowrap">
+                <button type="button" disabled={busy} onClick={handleBack} className="btn-secondary shrink-0 px-4">
                   <ArrowLeft className="w-5 h-5" /> Back
                 </button>
                 <button
                   type="submit"
                   disabled={busy || !passwordReady}
-                  className="btn-gold flex-1 btn-lg whitespace-nowrap"
+                  className="btn-gold flex-1 btn-lg"
                 >
                   {busy ? (
                     <>
@@ -911,12 +924,23 @@ export function JoinPage() {
       </div>
 
       {submitPhase === "idle" && (
-        <p className="mt-4 text-sm text-ink-muted text-center">
-          Already have an account?{" "}
-          <Link to="/login" className="font-semibold text-emerald-deep underline underline-offset-4">
-            Sign in
-          </Link>
-        </p>
+        <div className="mt-4 space-y-2 text-center">
+          <p className="text-sm text-ink-muted">
+            Already have an account?{" "}
+            <Link to="/login" className="font-semibold text-emerald-deep underline underline-offset-4">
+              Sign in
+            </Link>
+          </p>
+          <p className="text-xs text-ink-muted">
+            <Link to="/privacy" className="hover:text-emerald-deep underline underline-offset-2">
+              Privacy Policy
+            </Link>
+            {" · "}
+            <Link to="/terms" className="hover:text-emerald-deep underline underline-offset-2">
+              Terms of Participation
+            </Link>
+          </p>
+        </div>
       )}
     </div>
   );

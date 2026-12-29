@@ -1,7 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import type { MetaTrackingPublicConfig } from "../../shared/meta";
 import type { SystemConfigBundle } from "../../shared/types";
 import { apiFetch } from "../lib/api";
 import { syncMetaPixelConfig } from "../lib/metaPixel";
+import { useAuth } from "./AuthContext";
 
 interface ConfigContextValue {
   config: SystemConfigBundle | null;
@@ -18,13 +20,30 @@ const ConfigContext = createContext<ConfigContextValue>({
 });
 
 export function ConfigProvider({ children }: { children: React.ReactNode }) {
+  const { member, loading: authLoading } = useAuth();
   const [config, setConfig] = useState<SystemConfigBundle | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 
   const refreshConfig = useCallback(async () => {
+    if (!member) {
+      // Cold public visitors already receive Meta bootstrap via window.__CAP_META__.
+      // Only call /api/public/config if that inline bootstrap is absent.
+      if (typeof window !== "undefined" && !window.__CAP_META__) {
+        try {
+          const pub = await apiFetch<{ metaTracking: MetaTrackingPublicConfig }>("/api/public/config");
+          syncMetaPixelConfig(pub.metaTracking);
+        } catch {
+          // Non-fatal on cold public pages
+        }
+      }
+      setLoading(false);
+      return null;
+    }
+
+    setLoading(true);
     try {
-      const res = await apiFetch<SystemConfigBundle>("/api/public/config");
+      const res = await apiFetch<SystemConfigBundle>("/api/member/config");
       setConfig(res);
       syncMetaPixelConfig(res.metaTracking);
       setError(false);
@@ -35,11 +54,12 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [member]);
 
   useEffect(() => {
+    if (authLoading) return;
     void refreshConfig();
-  }, [refreshConfig]);
+  }, [authLoading, refreshConfig]);
 
   return (
     <ConfigContext.Provider value={{ config, loading, error, refreshConfig }}>

@@ -475,7 +475,7 @@ describe("Meta Tracking, CAPI Deduplication & Android WebView Breakout", () => {
       state: "Lagos",
       fbc: "fb.1.1.abc",
     });
-    expect(ud.fn).toEqual([await sha256HexLower("chief")]);
+    expect(ud.fn).toEqual([await sha256HexLower("babatunde")]);
     expect(ud.ln).toEqual([await sha256HexLower("ojo")]);
     expect(ud.ph).toEqual([await sha256HexLower("2348031234567")]);
     expect(ud.ge).toEqual([await sha256HexLower("m")]);

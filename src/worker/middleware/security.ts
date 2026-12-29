@@ -15,6 +15,11 @@ export async function securityHeadersMiddleware(c: AppContext, next: AppNext) {
   c.header("X-Frame-Options", "DENY");
   const isApi = new URL(c.req.url).pathname.startsWith("/api/");
   c.header("Referrer-Policy", isApi ? "no-referrer" : "strict-origin-when-cross-origin");
+  c.header("Permissions-Policy", "camera=(), microphone=(self), geolocation=()");
+  const isHttps = new URL(c.req.url).protocol === "https:";
+  if (isHttps) {
+    c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
   if (isApi) {
     c.header("Cache-Control", "no-store, private");
     c.header("CDN-Cache-Control", "no-store");
@@ -37,7 +42,14 @@ export async function sameOriginGuardMiddleware(c: AppContext, next: AppNext) {
     if (origin) {
       const reqOrigin = new URL(c.req.url).origin;
       const configuredRaw = (c.env as { APP_BASE_URL?: string }).APP_BASE_URL?.trim();
-      const configured = configuredRaw ? new URL(configuredRaw).origin : null;
+      let configured: string | null = null;
+      if (configuredRaw) {
+        try {
+          configured = new URL(configuredRaw).origin;
+        } catch {
+          configured = null;
+        }
+      }
       if (origin !== reqOrigin && origin !== configured) {
         return c.json({ error: "Cross-origin request blocked." }, 403);
       }

@@ -510,11 +510,27 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
       redeemCredits(d1.db, baba, "draw_entry" as never, new Date("2026-12-28T10:00:00Z")),
     ).rejects.toThrow(/valid credit store item/);
 
-    // Removed public draws route returns 404; public overview returns empty winners
+    // Removed public draws route returns 404; unauthenticated overview returns 401 (no public financial/payout leak)
     const draws404 = await worker.fetch(new Request("http://localhost/api/public/draws"), env, dummyCtx);
     expect(draws404.status).toBe(404);
+    const unauthOv = await worker.fetch(new Request("http://localhost/api/public/overview"), env, dummyCtx);
+    expect(unauthOv.status).toBe(401);
+    const babaLoginRes = await worker.fetch(
+      new Request("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: "08030000001", password: "5151" }),
+      }),
+      env,
+      dummyCtx,
+    );
+    const babaOvCookie = babaLoginRes.headers.get("Set-Cookie")!.split(";")[0];
     const pubOv = (await (
-      await worker.fetch(new Request("http://localhost/api/public/overview"), env, dummyCtx)
+      await worker.fetch(
+        new Request("http://localhost/api/public/overview", { headers: { Cookie: babaOvCookie } }),
+        env,
+        dummyCtx,
+      )
     ).json()) as { latestWeeklyWinners: unknown[]; totals: { totalDrawPrizesPaidNgn: number } };
     expect(pubOv.latestWeeklyWinners).toEqual([]);
     expect(pubOv.totals.totalDrawPrizesPaidNgn).toBe(0);
@@ -696,7 +712,36 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
   });
 
   it("loads and updates all money rules atomically in D1 system_config (operator-only)", async () => {
-    const pubBefore = await worker.fetch(new Request("http://localhost/api/public/config"), env, dummyCtx);
+    // Unauthenticated /api/public/config exposes ONLY metaTracking + publicBaseUrl (no tiers/rules/MLM economics)
+    const pubOnlyRes = await worker.fetch(new Request("http://localhost/api/public/config"), env, dummyCtx);
+    expect(pubOnlyRes.status).toBe(200);
+    const pubOnly = (await pubOnlyRes.json()) as Record<string, unknown>;
+    expect(pubOnly.tiers).toBeUndefined();
+    expect(pubOnly.rules).toBeUndefined();
+    expect(pubOnly.activationFlow).toBeUndefined();
+    expect(pubOnly.metaTracking).toBeDefined();
+
+    // Unauthenticated /api/member/config is guarded (401)
+    const unauthMemberCfg = await worker.fetch(new Request("http://localhost/api/member/config"), env, dummyCtx);
+    expect(unauthMemberCfg.status).toBe(401);
+
+    // Log in as seeded operator Babatunde to inspect authenticated /api/member/config
+    const initLogin = await worker.fetch(
+      new Request("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: "08030000001", password: "5151" }),
+      }),
+      env,
+      dummyCtx,
+    );
+    const initCookie = initLogin.headers.get("Set-Cookie")!.split(";")[0];
+
+    const pubBefore = await worker.fetch(
+      new Request("http://localhost/api/member/config", { headers: { Cookie: initCookie } }),
+      env,
+      dummyCtx,
+    );
     expect(pubBefore.status).toBe(200);
     const cfgBefore = (await pubBefore.json()) as {
       rules: { minPayoutNgn: number; elderMaxSlots: number };
@@ -777,9 +822,13 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
     );
     expect(saveRes.status).toBe(200);
 
-    // Public config immediately reflects DB update
+    // Authenticated member config immediately reflects DB update
     const pubAfter = (await (
-      await worker.fetch(new Request("http://localhost/api/public/config"), env, dummyCtx)
+      await worker.fetch(
+        new Request("http://localhost/api/member/config", { headers: { Cookie: opCookie } }),
+        env,
+        dummyCtx,
+      )
     ).json()) as { rules: { minPayoutNgn: number }; tiers: { starter: { stakeNgn: number } } };
     expect(pubAfter.tiers.starter.stakeNgn).toBe(20000);
     expect(pubAfter.rules.minPayoutNgn).toBe(3000);
@@ -995,16 +1044,6 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
   });
 
   it("persists activation flow toggles in system_config, member prefs, and activation_inquiries", async () => {
-    const pubCfg = (await (
-      await worker.fetch(new Request("http://localhost/api/public/config"), env, dummyCtx)
-    ).json()) as {
-      activationFlow: { textEnabled: boolean; compactTextEnabled: boolean; audioEnabled: boolean; audioUrl: string };
-    };
-    expect(pubCfg.activationFlow.textEnabled).toBe(true);
-    expect(pubCfg.activationFlow.compactTextEnabled).toBe(true);
-    expect(pubCfg.activationFlow.audioEnabled).toBe(false);
-    expect(pubCfg.activationFlow.audioUrl).toBe("/audio/final-cta.mp3");
-
     const opLogin = await worker.fetch(
       new Request("http://localhost/api/auth/login", {
         method: "POST",
@@ -1015,6 +1054,21 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
       dummyCtx,
     );
     const opCookie = opLogin.headers.get("Set-Cookie")!.split(";")[0];
+
+    const pubCfg = (await (
+      await worker.fetch(
+        new Request("http://localhost/api/member/config", { headers: { Cookie: opCookie } }),
+        env,
+        dummyCtx,
+      )
+    ).json()) as {
+      activationFlow: { textEnabled: boolean; compactTextEnabled: boolean; audioEnabled: boolean; audioUrl: string };
+    };
+    expect(pubCfg.activationFlow.textEnabled).toBe(true);
+    expect(pubCfg.activationFlow.compactTextEnabled).toBe(true);
+    expect(pubCfg.activationFlow.audioEnabled).toBe(false);
+    expect(pubCfg.activationFlow.audioUrl).toBe("/audio/final-cta.mp3");
+
     const current = (await (
       await worker.fetch(new Request("http://localhost/api/operator/config", { headers: { Cookie: opCookie } }), env, dummyCtx)
     ).json()) as Record<string, unknown>;
@@ -1039,7 +1093,11 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
     expect(saveRes.status).toBe(200);
 
     const updatedPub = (await (
-      await worker.fetch(new Request("http://localhost/api/public/config"), env, dummyCtx)
+      await worker.fetch(
+        new Request("http://localhost/api/member/config", { headers: { Cookie: opCookie } }),
+        env,
+        dummyCtx,
+      )
     ).json()) as {
       activationFlow: { textEnabled: boolean; compactTextEnabled: boolean; audioEnabled: boolean; audioUrl: string };
     };
@@ -2124,6 +2182,37 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
 
     const missingAssetRes = await worker.fetch(new Request("https://alt.example.org/missing.png"), htmlEnv, dummyCtx);
     expect(missingAssetRes.status).toBe(404);
+
+    // Server-side 301 redirect for removed /draws route, real 404 + noindex on unknown routes, robots/sitemap, workers.dev noindex
+    const drawsRedirect = await worker.fetch(new Request("https://alt.example.org/draws"), htmlEnv, dummyCtx);
+    expect(drawsRedirect.status).toBe(301);
+    expect(drawsRedirect.headers.get("Location")).toBe("/");
+
+    const unknownRoute = await worker.fetch(new Request("https://alt.example.org/nonexistent-page"), htmlEnv, dummyCtx);
+    expect(unknownRoute.status).toBe(404);
+    const unknownHtml = await unknownRoute.text();
+    expect(unknownHtml).toContain('<meta name="robots" content="noindex, nofollow" />');
+
+    const httpRes = await worker.fetch(new Request("http://community.velocitywork.xyz/privacy"), htmlEnv, dummyCtx);
+    expect(httpRes.status).toBe(200);
+    const httpHtml = await httpRes.text();
+    expect(httpHtml).toContain('<link rel="canonical" href="https://community.velocitywork.xyz/privacy" />');
+    expect(httpHtml).toContain("<title>Privacy Policy");
+
+    const workersDevRes = await worker.fetch(
+      new Request("https://community-agent-program.ogazievictorchi.workers.dev/"),
+      htmlEnv,
+      dummyCtx,
+    );
+    expect(workersDevRes.headers.get("X-Robots-Tag")).toBe("noindex, nofollow");
+
+    const robotsRes = await worker.fetch(new Request("https://alt.example.org/robots.txt"), htmlEnv, dummyCtx);
+    expect(robotsRes.status).toBe(200);
+    expect(await robotsRes.text()).toContain("Sitemap: https://alt.example.org/sitemap.xml");
+
+    const sitemapRes = await worker.fetch(new Request("https://alt.example.org/sitemap.xml"), htmlEnv, dummyCtx);
+    expect(sitemapRes.status).toBe(200);
+    expect(await sitemapRes.text()).toContain("https://alt.example.org/privacy");
   });
 
   it("never strands members on /api/member/bank/resolve when Korapay NIBSS fails (network, 503, or 422), while still blocking duplicate active bank accounts", async () => {

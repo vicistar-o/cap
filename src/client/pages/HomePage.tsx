@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { ArrowRight, Award, Handshake, ShieldCheck } from "lucide-react";
-import { formatWeekLabel, sanitizeReferralCode } from "../../shared/format";
-import { formatReadableDate } from "../../shared/schedule";
-import { formatNgn, type TierId } from "../../shared/tiers";
-import type { PublicOverviewResponse } from "../../shared/types";
-import { AnchoredTierSelector } from "../components/AnchoredTierSelector";
+import {
+  ArrowRight,
+  Award,
+  CheckCircle2,
+  CreditCard,
+  Handshake,
+  ShieldCheck,
+  Sparkles,
+  Store,
+  UserCheck,
+} from "lucide-react";
+import { sanitizeReferralCode } from "../../shared/format";
 import { SealMark } from "../components/SealMark";
-import { Skeleton } from "../components/ui/AsyncState";
-import { ProgressBar } from "../components/ui/Primitives";
 import { useAuth } from "../context/AuthContext";
-import { useSystemConfig } from "../context/ConfigContext";
 import { ApiError, apiFetch } from "../lib/api";
 import {
   clearStoredReferralCodeIfMatches,
@@ -19,56 +22,109 @@ import {
   useStoredReferralCode,
 } from "../lib/referral";
 
-function buildPromises(manualReviewThresholdNgn: number, minPayoutNgn: number) {
-  return [
-    {
-      num: 1,
-      title: "Real work earns real reward",
-      text: "Every naira and credit comes from genuine, visible participation.",
-    },
-    {
-      num: 2,
-      title: "Simple numbers you can count",
-      text: "Clear naira amounts you can read at a glance for every verified action.",
-    },
-    {
-      num: 3,
-      title: "Every Wednesday is payday",
-      text: `Withdraw from ${formatNgn(minPayoutNgn)} on our weekly Wednesday schedule. Larger payouts above ${formatNgn(manualReviewThresholdNgn)} receive a quick safety check before dispatch.`,
-    },
-    {
-      num: 4,
-      title: "Small daily habits add up",
-      text: "Check-ins, sharing, and following up with friends build credits for shop listings and daily standing.",
-    },
-    {
-      num: 5,
-      title: "Your age is respected here",
-      text: "You are a respected Agent or Elder. Elders receive our highest payouts every Wednesday and priority standing.",
-    },
-    {
-      num: 6,
-      title: "Upgrade only when you are ready",
-      text: "Start wherever feels comfortable. Moving up simply adds the difference to what you already have.",
-    },
-    {
-      num: 7,
-      title: "Every rule is in plain sight",
-      text: "We show how money moves openly, from every capital stake to weekly Wednesday payouts.",
-    },
-  ];
-}
+const MEMBER_SPACE_HIGHLIGHTS = [
+  {
+    icon: UserCheck,
+    title: "2-Minute Free Sign-Up",
+    text: "Just your name, state, and phone number.",
+  },
+  {
+    icon: CreditCard,
+    title: "Personal Member Card",
+    text: "A clean digital card carrying your name and Member ID.",
+  },
+  {
+    icon: Store,
+    title: "Member Shops Directory",
+    text: "Put your shop, service, or trade where peers can find it.",
+  },
+  {
+    icon: Sparkles,
+    title: "Simple Daily Habits",
+    text: "Short 10-second check-ins and community activities for any phone.",
+  },
+];
+
+const THREE_HABITS = [
+  {
+    num: "01",
+    title: "Check In Daily",
+    text: "Spend ten seconds each day marking your presence and keeping up with simple community activities right on your phone.",
+  },
+  {
+    num: "02",
+    title: "Grow Your Circle",
+    text: "Share your personal Member Card with trusted family, friends, and fellowship members who value a calm, honest space.",
+  },
+  {
+    num: "03",
+    title: "Put Your Shop on the Map",
+    text: "List your trade, store, or craft in our Member Shops Directory and use activity credits to feature your business at the top.",
+  },
+];
+
+const GET_STARTED_STEPS = [
+  {
+    num: "1",
+    title: "Create Your Free Account",
+    text: "Answer a few short, friendly questions — your name, state, and Nigerian phone number. It takes under two minutes.",
+  },
+  {
+    num: "2",
+    title: "Open Your Member Dashboard",
+    text: "Receive your personal Member ID, explore your space, and listen to a short welcome guide written in plain English.",
+  },
+  {
+    num: "3",
+    title: "Participate at Your Own Pace",
+    text: "Join simple daily community habits, browse member shops, and decide how deeply you want to take part whenever you are ready.",
+  },
+];
+
+const PROMISES = [
+  {
+    num: 1,
+    title: "Real participation comes first",
+    text: "Every milestone in our community comes from genuine, visible daily activity.",
+  },
+  {
+    num: 2,
+    title: "Plain words, clear rules",
+    text: "No fine print or confusing language — everything is written clearly for easy reading.",
+  },
+  {
+    num: 3,
+    title: "Respect for experience",
+    text: "Built with large text, clear buttons, and calm guidance that works comfortably on any phone.",
+  },
+  {
+    num: 4,
+    title: "Small daily habits matter",
+    text: "Short check-ins and community activities build credits you can use to feature your shop in the directory.",
+  },
+  {
+    num: 5,
+    title: "One verified person, one Member ID",
+    text: "Every member registers with their own Nigerian phone number so the directory stays real and trustworthy.",
+  },
+  {
+    num: 6,
+    title: "Move at your own pace",
+    text: "Creating your account is free; take your time looking around inside before deciding anything further.",
+  },
+  {
+    num: 7,
+    title: "Every rule in plain sight",
+    text: "Our community standards, privacy policy, and terms are open for anyone to read from day one.",
+  },
+];
 
 export function HomePage() {
   const { member } = useAuth();
-  const { config, error: configFailed } = useSystemConfig();
   const [searchParams] = useSearchParams();
   const storedRef = useStoredReferralCode();
   const urlRef = sanitizeReferralCode(searchParams.get("ref") || searchParams.get("referral"));
   const refCode = urlRef.length >= 3 ? urlRef : storedRef;
-  const [overview, setOverview] = useState<PublicOverviewResponse | null>(null);
-  const [overviewFailed, setOverviewFailed] = useState(false);
-  const [previewTier, setPreviewTier] = useState<TierId | null>(null);
   const [refState, setRefState] = useState<{
     status: "idle" | "valid" | "invalid";
     queriedCode: string;
@@ -76,16 +132,7 @@ export function HomePage() {
   }>({ status: "idle", queriedCode: "", referrer: null });
 
   useEffect(() => {
-    void apiFetch<PublicOverviewResponse>("/api/public/overview")
-      .then((res) => {
-        setOverview(res);
-        setOverviewFailed(false);
-      })
-      .catch(() => setOverviewFailed(true));
-  }, []);
-
-  useEffect(() => {
-    if (refCode.length < 3) return;
+    if (member || refCode.length < 3) return;
     let cancelled = false;
     void apiFetch<{ referralCode: string; displayName: string; city: string }>(
       `/api/public/referral/${encodeURIComponent(refCode)}`,
@@ -107,7 +154,7 @@ export function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [refCode]);
+  }, [member, refCode]);
 
   const activeReferrer =
     refCode.length >= 3 && refState.status === "valid" && refState.queriedCode === refCode
@@ -115,29 +162,11 @@ export function HomePage() {
       : null;
   const refLookupFailed =
     refCode.length >= 3 && refState.status === "invalid" && refState.queriedCode === refCode;
-  // Forward verified code; while still checking on slow 3G, pass raw urlRef; if invalid, never forward dead code!
   const joinHref = activeReferrer
     ? getJoinHref(activeReferrer.referralCode, false)
     : refLookupFailed
       ? getJoinHref(storedRef && storedRef !== refCode ? storedRef : undefined, false)
       : getJoinHref(urlRef.length >= 3 ? urlRef : storedRef, false);
-
-  const starterStake = config?.tiers.starter.stakeNgn;
-  const minPayoutNgn = config?.rules.minPayoutNgn ?? 2000;
-  const topReferralCash = config
-    ? Math.max(
-        config.tiers.starter.referralInstantCashNgn + config.tiers.starter.referralActivityCreditsNgn,
-        config.tiers.agent.referralInstantCashNgn + config.tiers.agent.referralActivityCreditsNgn,
-        config.tiers.elder.referralInstantCashNgn + config.tiers.elder.referralActivityCreditsNgn,
-      )
-    : null;
-  const hasRealWeeklyPayouts =
-    Boolean(overview) &&
-    (overview!.weeklyProof.totalPaidNgn > 0 || overview!.weeklyProof.membersPaidCount > 0);
-  const promises = buildPromises(
-    config?.rules.manualReviewThresholdNgn ?? 20000,
-    minPayoutNgn,
-  );
 
   return (
     <div>
@@ -166,26 +195,26 @@ export function HomePage() {
           <div className="lg:col-span-7 space-y-5">
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-gold-soft border border-border-gold text-gold-ink text-sm font-semibold">
               <Award className="w-4 h-4 shrink-0" />
-              For Nigerians aged 51 and above
+              For Nigerian traders, business owners &amp; community groups
             </div>
             <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.35rem] font-semibold text-emerald-deep leading-[1.1]">
               The hand that works.
               <br />
-              The hand that earns.
+              The hand that builds.
             </h1>
             <p className="text-base sm:text-lg text-ink-body max-w-[54ch] leading-relaxed">
-              A dignified cooperation circle built for traders, retirees, church fellowships, and market associations —
-              people who already lead their own communities.
+              A calm, dignified community network built for people who already lead their markets, trades,
+              associations, and family circles.
             </p>
 
-            {/* Proverb + Safety Net callout */}
+            {/* Proverb callout */}
             <div className="border-l-4 border-gold pl-4 py-1">
               <div className="font-display text-xl sm:text-2xl text-emerald-deep font-semibold leading-snug">
-                One hand washes the other. Yours never leaves empty.
+                One hand washes the other. Together, our circle stands stronger.
               </div>
               <div className="text-sm text-ink-muted mt-1 leading-relaxed">
-                {starterStake ? `Join from ${formatNgn(starterStake)}` : "Join at your own pace"} — clear rules,
-                open ledgers, and real Wednesday payouts for every person you guide in.
+                Create your free member profile in two minutes — join simple daily community activities, feature your
+                trade in our directory, and connect with trusted peers across Nigeria.
               </div>
             </div>
 
@@ -208,103 +237,60 @@ export function HomePage() {
               </div>
               {!member && (
                 <p className="text-xs sm:text-sm text-ink-muted">
-                  Creating your account is free. Take your time looking around inside.
+                  Free to register · Optional membership levels are explained clearly inside · Takes 2 minutes
                 </p>
               )}
             </div>
           </div>
 
-          {/* Live Proof / Founding Circle Card — NO fake numbers, NO cold-start ₦0 alarm */}
+          {/* Your Member Space Inside Preview Card */}
           <div className="lg:col-span-5">
             <div className="card-raised p-6 sm:p-7 space-y-5">
-              <div className="flex items-center justify-between border-b border-border-warm pb-4">
-                <div className="flex items-center gap-3">
+              <div className="flex items-center justify-between gap-3 border-b border-border-warm pb-4">
+                <div className="flex items-center gap-3 min-w-0">
                   <SealMark size={42} variant="gold" />
-                  <div>
-                    <div className="text-sm font-bold text-gold-ink">
-                      {hasRealWeeklyPayouts ? "Live Weekly Proof" : "Founding Circle"}
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold uppercase tracking-wider text-gold-ink">
+                      Your Member Space Inside
                     </div>
-                    <div className="font-display font-semibold text-lg text-emerald-deep">
-                      {overview
-                        ? hasRealWeeklyPayouts
-                          ? formatWeekLabel(overview.weeklyProof.weekKey)
-                          : "Now Welcoming Members"
-                        : "Updated Wednesdays"}
+                    <div className="font-display font-semibold text-lg text-emerald-deep leading-snug">
+                      Everything in One Place
                     </div>
                   </div>
                 </div>
-                {overview && (
-                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold px-2.5 py-1 rounded-full bg-emerald-soft text-emerald-deep shrink-0">
-                    <span className="w-2 h-2 rounded-full bg-emerald-deep" />
-                    Open
-                  </span>
-                )}
+                <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold px-2.5 py-1 rounded-full bg-emerald-soft text-emerald-deep shrink-0">
+                  <span className="w-2 h-2 rounded-full bg-emerald-deep" />
+                  Open
+                </span>
               </div>
 
-              {overview ? (
-                <>
-                  {hasRealWeeklyPayouts ? (
-                    <div className="space-y-1">
-                      <div className="text-sm text-ink-muted">Paid out to members this week</div>
-                      <div className="font-display text-4xl font-bold text-emerald-deep num">
-                        {formatNgn(overview.weeklyProof.totalPaidNgn)}
+              <ul className="space-y-3.5">
+                {MEMBER_SPACE_HIGHLIGHTS.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <li key={item.title} className="flex items-start gap-3">
+                      <span className="w-9 h-9 rounded-xl bg-emerald-soft text-emerald-deep flex items-center justify-center shrink-0 mt-0.5">
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm sm:text-base text-ink leading-snug">
+                          {item.title}
+                        </div>
+                        <div className="text-xs sm:text-sm text-ink-muted leading-relaxed">
+                          {item.text}
+                        </div>
                       </div>
-                      <div className="text-base text-ink-body">
-                        sent to <strong className="num">{overview.weeklyProof.membersPaidCount}</strong> verified
-                        members.
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      <div className="font-display text-2xl sm:text-[26px] font-bold text-emerald-deep leading-snug">
-                        First payout totals appear here every Wednesday
-                      </div>
-                      <p className="text-sm text-ink-body leading-relaxed">
-                        Every figure published here comes straight from our verified Wednesday ledger.
-                      </p>
-                    </div>
-                  )}
+                    </li>
+                  );
+                })}
+              </ul>
 
-                  <div className="grid grid-cols-2 gap-3 text-sm">
-                    <div className="rounded-xl bg-ivory border border-border-warm p-3.5">
-                      <div className="text-ink-muted font-medium">Next Payday</div>
-                      <div className="font-semibold text-ink mt-0.5">
-                        Wed, {formatReadableDate(overview.weeklyProof.nextWednesdayDate)}
-                      </div>
-                    </div>
-                    <div className="rounded-xl bg-ivory border border-border-warm p-3.5">
-                      <div className="text-ink-muted font-medium">Minimum Payout</div>
-                      <div className="font-semibold text-emerald-deep mt-0.5 num">
-                        From {formatNgn(minPayoutNgn)}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="pt-1">
-                    <ProgressBar
-                      value={overview.elderSlots.used}
-                      max={overview.elderSlots.max}
-                      label={`Elder founding seats (${overview.elderSlots.remaining} left)`}
-                      tone="gold"
-                    />
-                  </div>
-                </>
-              ) : overviewFailed ? (
-                <p className="text-sm text-ink-muted py-4 leading-relaxed">
-                  Live payout totals are published every Wednesday. Visit{" "}
-                  <Link to="/transparency" className="text-emerald-deep font-semibold underline">
-                    How It Works
-                  </Link>{" "}
-                  to see our full payout schedule and open rules.
-                </p>
-              ) : (
-                <div className="space-y-3 py-1">
-                  <Skeleton className="h-4 w-40" />
-                  <Skeleton className="h-10 w-48" />
-                  <Skeleton className="h-16 w-full" />
-                  <Skeleton className="h-6 w-full" />
-                </div>
-              )}
+              <div className="rounded-xl bg-ivory border border-border-warm px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-ink-body">
+                <CheckCircle2 className="w-4 h-4 text-emerald-deep shrink-0 mt-0.5" />
+                <span className="leading-relaxed">
+                  Built for clear reading, large buttons, and calm step-by-step guidance.
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -317,42 +303,25 @@ export function HomePage() {
             Simple enough to share at the family table
           </div>
           <p className="font-display italic text-2xl sm:text-3xl text-emerald-deep leading-snug">
-            &ldquo;People our age helping each other earn — every Wednesday, with everything open for us to see.&rdquo;
+            &ldquo;Trusted people helping one another stay active, connected, and seen — with every rule open for us
+            to read.&rdquo;
           </p>
         </div>
       </section>
 
-      {/* BAND 3: Three Real Actions — Open Editorial Columns */}
+      {/* BAND 3: Three Simple Habits — Open Editorial Columns */}
       <section className="px-4 sm:px-6 py-12 sm:py-16">
         <div className="max-w-6xl mx-auto space-y-8">
           <div className="max-w-2xl">
             <h2 className="font-display text-3xl sm:text-4xl font-semibold text-emerald-deep">
-              Three Real Actions. Steady Rewards.
+              Three Simple Habits. Real Community Value.
             </h2>
             <p className="text-base sm:text-lg text-ink-muted mt-2">
-              Every reward is tied to a real action you can see and count.
+              Simple daily actions that keep your circle connected and your trade visible.
             </p>
           </div>
           <div className="grid md:grid-cols-3 gap-8">
-            {[
-              {
-                num: "01",
-                title: "Guide a Friend In",
-                text: topReferralCash
-                  ? `Earn up to ${formatNgn(topReferralCash)} direct cash for each verified member you introduce — paid straight to your balance the same day.`
-                  : "Earn direct same-day cash for each verified member you introduce — paid straight to your balance.",
-              },
-              {
-                num: "02",
-                title: "Keep Up Daily",
-                text: "Spend 10 seconds to check in, share your invitation card, or follow up with a friend. Daily habits grow your credits and shop visibility.",
-              },
-              {
-                num: "03",
-                title: "Collect Every Wednesday",
-                text: `Withdraw from ${formatNgn(minPayoutNgn)} on our regular Wednesday payout rhythm straight to your verified Nigerian bank account.`,
-              },
-            ].map((item) => (
+            {THREE_HABITS.map((item) => (
               <div key={item.num} className="border-t-2 border-emerald-deep pt-4 space-y-2">
                 <div className="font-display text-2xl font-bold text-gold num">{item.num}</div>
                 <h3 className="text-xl font-bold text-ink">{item.title}</h3>
@@ -363,66 +332,61 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* BAND 4: Membership Levels — Calm, Conversational, High-to-Low Parity with ActivationFlow */}
-      <section className="bg-parchment border-y border-border-warm px-4 sm:px-6 py-12 sm:py-16" id="tiers">
-        <div className="max-w-xl mx-auto space-y-6">
+      {/* BAND 4: How to Get Started in 3 Easy Steps (Replaces public tier pricing) */}
+      <section className="bg-parchment border-y border-border-warm px-4 sm:px-6 py-12 sm:py-16" id="get-started">
+        <div className="max-w-3xl mx-auto space-y-8">
           <div className="text-center space-y-2">
             <h2 className="font-display text-3xl sm:text-4xl font-semibold text-emerald-deep">
-              Choose how you would like to join
+              How to Get Started in 3 Easy Steps
             </h2>
             <p className="text-base text-ink-muted">
-              Pay once, earn every Wednesday, and step up anytime by only paying the difference.
+              No paperwork, no rush. Open your free account and explore inside comfortably.
             </p>
           </div>
 
-          {config ? (
-            <div className="space-y-5">
-              <AnchoredTierSelector
-                config={config}
-                selectedTier={previewTier}
-                onSelectTier={setPreviewTier}
-                elderSlotsRemaining={overview?.elderSlots.remaining ?? null}
-              />
-
-              <div className="space-y-2.5 pt-1">
-                <Link
-                  to={member ? "/dashboard" : joinHref}
-                  className={`btn-lg w-full ${previewTier === "elder" ? "btn-gold" : "btn-primary"}`}
-                >
-                  {member ? "Open My Dashboard" : "Create Your Free Account"}
-                  <ArrowRight className="w-5 h-5" />
-                </Link>
-                <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs sm:text-sm text-ink-muted">
-                  <span>
-                    {member
-                      ? "Complete your member setup inside your dashboard."
-                      : "Creating your account is free — choose your level inside."}
-                  </span>
-                  <Link
-                    to="/transparency"
-                    className="text-emerald-deep font-semibold inline-flex items-center gap-1 hover:underline"
-                  >
-                    See how every naira moves <ArrowRight className="w-3.5 h-3.5" />
-                  </Link>
+          <div className="space-y-3.5">
+            {GET_STARTED_STEPS.map((step) => (
+              <div
+                key={step.num}
+                className="card-surface p-5 sm:p-6 flex items-start gap-4"
+              >
+                <span className="w-10 h-10 rounded-full bg-emerald-deep text-white font-display font-bold text-lg flex items-center justify-center shrink-0 num">
+                  {step.num}
+                </span>
+                <div className="min-w-0 space-y-1">
+                  <h3 className="text-lg sm:text-xl font-bold text-ink leading-snug">{step.title}</h3>
+                  <p className="text-sm sm:text-base text-ink-body leading-relaxed">{step.text}</p>
                 </div>
               </div>
+            ))}
+          </div>
+
+          <div className="max-w-md mx-auto space-y-2.5 pt-1 text-center">
+            <Link
+              to={member ? "/dashboard" : joinHref}
+              className="btn-primary btn-lg w-full"
+            >
+              {member ? "Open My Dashboard" : "Create Your Free Account"}
+              <ArrowRight className="w-5 h-5" />
+            </Link>
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs sm:text-sm text-ink-muted">
+              <span>
+                {member
+                  ? "Your member dashboard is ready inside."
+                  : "Free to register · Browse at your own pace."}
+              </span>
+              <Link
+                to="/directory"
+                className="text-emerald-deep font-semibold inline-flex items-center gap-1 hover:underline"
+              >
+                Browse Member Shops <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
             </div>
-          ) : configFailed ? (
-            <div className="card-surface p-6 text-center text-sm text-ink-muted">
-              Could not load live membership levels right now. Please refresh in a moment.
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-20 w-full rounded-2xl" />
-              ))}
-              <Skeleton className="h-14 w-full rounded-2xl" />
-            </div>
-          )}
+          </div>
         </div>
       </section>
 
-      {/* BAND 6: Seven Promises — Plain Human Language */}
+      {/* BAND 5: Seven Promises — Plain Human Language */}
       <section className="px-4 sm:px-6 py-12 sm:py-16">
         <div className="max-w-6xl mx-auto space-y-8">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
@@ -431,16 +395,16 @@ export function HomePage() {
                 Seven Promises You Can Hold Us To
               </h2>
               <p className="text-base sm:text-lg text-ink-muted mt-1.5">
-                Built with respect for elders and community leaders who already run their own circles.
+                Built with respect for local leaders and traders who already guide their own circles.
               </p>
             </div>
             <div className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-deep">
               <ShieldCheck className="w-5 h-5" />
-              Weekly Wednesday payouts
+              Clear community standards
             </div>
           </div>
           <div className="grid md:grid-cols-2 gap-x-10 border-t border-border-warm">
-            {promises.map((p) => (
+            {PROMISES.map((p) => (
               <div key={p.num} className="flex gap-4 py-4 border-b border-border-warm">
                 <span className="font-display font-bold text-lg text-gold num w-7 shrink-0">{p.num}.</span>
                 <div>
@@ -453,15 +417,14 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* BAND 7: Closing CTA Band */}
+      {/* BAND 6: Closing CTA Band */}
       <section className="bg-emerald-deep text-white px-4 sm:px-6 py-12 sm:py-14">
         <div className="max-w-4xl mx-auto text-center space-y-4">
           <h2 className="font-display text-3xl sm:text-4xl font-semibold">
-            Start With Dignity. Earn Every Wednesday.
+            Start With Dignity. Take Your Place in the Circle.
           </h2>
           <p className="text-base sm:text-lg text-emerald-soft max-w-2xl mx-auto leading-relaxed">
-            Create your free account in two minutes, look around inside your dashboard, and choose a level when you
-            are ready.
+            Create your free account in two minutes, receive your Member ID, and look around inside at your own pace.
           </p>
           <div className="flex flex-col sm:flex-row justify-center gap-3 pt-2">
             <Link to={member ? "/dashboard" : joinHref} className="btn-gold btn-lg">

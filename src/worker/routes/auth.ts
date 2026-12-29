@@ -669,13 +669,15 @@ authRoutes.post("/logout", async (c) => {
     const tokenHash = await sha256Hex(token);
     await c.env.DB.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(tokenHash).run();
   }
-  deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
+  const isHttps = new URL(c.req.url).protocol === "https:";
+  deleteCookie(c, SESSION_COOKIE_NAME, { path: "/", secure: isHttps, sameSite: "Lax" });
   return c.json({ ok: true });
 });
 
 authRoutes.post("/logout-all", requireAuth, async (c) => {
   const member = c.get("member")!;
   await c.env.DB.prepare(`DELETE FROM sessions WHERE member_id = ?`).bind(member.id).run();
-  deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
+  const isHttps = new URL(c.req.url).protocol === "https:";
+  deleteCookie(c, SESSION_COOKIE_NAME, { path: "/", secure: isHttps, sameSite: "Lax" });
   return c.json({ ok: true, message: "Signed out of all devices." });
 });

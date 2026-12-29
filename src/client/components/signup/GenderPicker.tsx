@@ -4,8 +4,8 @@ import { triggerHaptic } from "../../lib/haptics";
 export type GenderOption = "female" | "male";
 
 const OPTIONS: Array<{ id: GenderOption; label: string; hint: string; symbol: string }> = [
-  { id: "female", label: "Woman", hint: "Madam · Mama · Auntie", symbol: "♀" },
-  { id: "male", label: "Man", hint: "Elder · Baba · Uncle", symbol: "♂" },
+  { id: "female", label: "Woman", hint: "Ms · Mrs · Madam", symbol: "♀" },
+  { id: "male", label: "Man", hint: "Mr · Sir", symbol: "♂" },
 ];
 
 export function GenderPicker({
