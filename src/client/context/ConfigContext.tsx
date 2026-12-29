@@ -27,6 +27,7 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
 
   const refreshConfig = useCallback(async () => {
     if (!member) {
+      setConfig(null);
       // Cold public visitors already receive Meta bootstrap via window.__CAP_META__.
       // Only call /api/public/config if that inline bootstrap is absent.
       if (typeof window !== "undefined" && !window.__CAP_META__) {
@@ -62,6 +63,7 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
 
     async function loadInitialConfig() {
       if (!member) {
+        if (!cancelled) setConfig(null);
         if (typeof window !== "undefined" && !window.__CAP_META__) {
           try {
             const pub = await apiFetch<{ metaTracking: MetaTrackingPublicConfig }>("/api/public/config");
