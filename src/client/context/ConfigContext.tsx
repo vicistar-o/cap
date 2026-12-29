@@ -58,8 +58,43 @@ export function ConfigProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (authLoading) return;
-    void refreshConfig();
-  }, [authLoading, refreshConfig]);
+    let cancelled = false;
+
+    async function loadInitialConfig() {
+      if (!member) {
+        if (typeof window !== "undefined" && !window.__CAP_META__) {
+          try {
+            const pub = await apiFetch<{ metaTracking: MetaTrackingPublicConfig }>("/api/public/config");
+            if (!cancelled) {
+              syncMetaPixelConfig(pub.metaTracking);
+            }
+          } catch {
+            // Non-fatal on cold public pages
+          }
+        }
+        if (!cancelled) setLoading(false);
+        return;
+      }
+
+      try {
+        const res = await apiFetch<SystemConfigBundle>("/api/member/config");
+        if (!cancelled) {
+          setConfig(res);
+          syncMetaPixelConfig(res.metaTracking);
+          setError(false);
+        }
+      } catch {
+        if (!cancelled) setError(true);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    void loadInitialConfig();
+    return () => {
+      cancelled = true;
+    };
+  }, [authLoading, member]);
 
   return (
     <ConfigContext.Provider value={{ config, loading, error, refreshConfig }}>

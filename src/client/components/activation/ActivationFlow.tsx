@@ -156,11 +156,8 @@ export function ActivationFlow({
 
   const verifyBtnRef = useRef<HTMLButtonElement>(null);
   const stepRef = useRef<ActivationStep>(step);
-  stepRef.current = step;
   const exitViewRef = useRef<ExitView>(exitView);
-  exitViewRef.current = exitView;
   const showReaderRef = useRef(showExplainerReader);
-  showReaderRef.current = showExplainerReader;
   const guardPushedRef = useRef(false);
   const closingRef = useRef(false);
   const verifyTimersRef = useRef<number[]>([]);
@@ -185,8 +182,26 @@ export function ActivationFlow({
     notifMethod,
     notifContact,
   });
-  flowSnapshotRef.current = {
+
+  // Keep refs synchronized outside render (satisfies react-hooks/refs)
+  useEffect(() => {
+    stepRef.current = step;
+    exitViewRef.current = exitView;
+    showReaderRef.current = showExplainerReader;
+    flowSnapshotRef.current = {
+      step,
+      payoutMethod,
+      selectedBankCode,
+      selectedBankName,
+      accountNumber,
+      accountName,
+      notifMethod,
+      notifContact,
+    };
+  }, [
     step,
+    exitView,
+    showExplainerReader,
     payoutMethod,
     selectedBankCode,
     selectedBankName,
@@ -194,7 +209,31 @@ export function ActivationFlow({
     accountName,
     notifMethod,
     notifContact,
-  };
+  ]);
+
+  // Adjust transient UI state cleanly when `open` transitions (preserves in-memory session inputs!)
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (!open) {
+      setIsPlaying(false);
+      setExitView("none");
+      setShowExplainerReader(false);
+    } else {
+      const startStep = initialStep ?? "payout_method";
+      setStep(startStep);
+      setNavDir("forward");
+      setBankError(null);
+      setNotifError(null);
+      setSelectedTier(null);
+      setCheckoutError(null);
+      setLastPaymentRef(null);
+      setAudioQualified(startStep === "level_select");
+      setAudioError(false);
+      setBankFieldsRevealed(false);
+      setCompactUnlocked(false);
+    }
+  }
 
   const trackFlow = useCallback(
     (
@@ -282,8 +321,21 @@ export function ActivationFlow({
 
   useEffect(() => {
     if (!open || banksLiveLoaded) return;
-    void loadLiveBanks();
-  }, [open, banksLiveLoaded, loadLiveBanks]);
+    let cancelled = false;
+    void apiFetch<{ banks: NigerianBank[] }>("/api/public/banks")
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.banks) && res.banks.length > 0) {
+          setBanks(sortNigerianBanks(res.banks));
+          setBanksLiveLoaded(true);
+        }
+      })
+      .catch(() => {
+        // Keep verified Nigerian banks fallback usable without showing a frightening error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, banksLiveLoaded]);
 
   // Track Meta ViewContent when member reaches the tier selection screen
   useEffect(() => {
@@ -299,13 +351,17 @@ export function ActivationFlow({
     clearLegacyActivationStorage(member.id);
   }, [member.id]);
 
-  // On open: preserve only current live in-memory session state (zero storage/DB prefill)
+  // On open: external side effects only (scroll lock, history guard, audio cleanup, telemetry)
   useEffect(() => {
     if (!open) {
-      pauseAudio();
+      if (audioRef.current) {
+        try {
+          audioRef.current.pause();
+        } catch {
+          // Ignore
+        }
+      }
       clearTimers();
-      setExitView("none");
-      setShowExplainerReader(false);
       guardPushedRef.current = false;
       closingRef.current = false;
       prevTrackedStepRef.current = null;
@@ -332,15 +388,6 @@ export function ActivationFlow({
     readerScrollMilestonesRef.current.clear();
 
     const startStep = initialStep ?? "payout_method";
-    setStep(startStep);
-    setNavDir("forward");
-    setBankError(null);
-    setNotifError(null);
-    setSelectedTier(null);
-    setCheckoutError(null);
-    setLastPaymentRef(null);
-    setAudioQualified(startStep === "level_select");
-    setAudioError(false);
     if (startStep === "level_select") {
       preloadKorapayScript();
     }
@@ -353,7 +400,7 @@ export function ActivationFlow({
     return () => {
       document.body.style.overflow = origOverflow;
     };
-  }, [open, initialStep, pauseAudio, trackFlow]);
+  }, [open, initialStep, trackFlow]);
 
   // Automatically track every step view (including forward, back, and retries)
   useEffect(() => {
@@ -397,12 +444,7 @@ export function ActivationFlow({
 
   // Hold Step 2 CTA until staggered heading + bank input fields have revealed (~3.8s)
   useEffect(() => {
-    if (!open || step !== "bank_entry") return;
-    if (!isForward) {
-      setBankFieldsRevealed(true);
-      return;
-    }
-    setBankFieldsRevealed(false);
+    if (!open || step !== "bank_entry" || !isForward) return;
     const t = window.setTimeout(() => {
       setBankFieldsRevealed(true);
     }, 3800);
@@ -412,7 +454,6 @@ export function ActivationFlow({
   // Step 4A compact inline 9-second reading gate
   useEffect(() => {
     if (!open || step !== "commitment_info" || !compactTextEnabled) return;
-    setCompactUnlocked(false);
     if (compactTimerRef.current !== null) window.clearTimeout(compactTimerRef.current);
     compactTimerRef.current = window.setTimeout(() => {
       setCompactUnlocked(true);
@@ -427,7 +468,7 @@ export function ActivationFlow({
         compactTimerRef.current = null;
       }
     };
-  }, [open, step, compactTextEnabled]);
+  }, [open, step, compactTextEnabled, trackFlow]);
 
   // Gentle rhythmic haptics for staggered reveals
   useEffect(() => {
@@ -543,6 +584,8 @@ export function ActivationFlow({
         toStep: prev,
       },
     );
+    if (prev === "bank_entry") setBankFieldsRevealed(true);
+    if (prev === "commitment_info") setCompactUnlocked(false);
     setNavDir("back");
     setStep(prev);
   }, [forceExitToDashboard, getPreviousStep, pauseAudio, trackFlow]);
@@ -614,6 +657,7 @@ export function ActivationFlow({
 
   const goForward = (next: ActivationStep) => {
     if (next === "bank_entry") setBankFieldsRevealed(false);
+    if (next === "commitment_info") setCompactUnlocked(false);
     setNavDir("forward");
     setStep(next);
   };
@@ -728,6 +772,7 @@ export function ActivationFlow({
         },
       });
       setBankError(result.error);
+      setBankFieldsRevealed(true);
       setNavDir("back");
       setStep("bank_entry");
     }
@@ -1037,7 +1082,6 @@ export function ActivationFlow({
           key={audioUrl}
           ref={audioRef}
           preload="auto"
-          playsInline
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           onLoadedMetadata={() => {
@@ -1565,6 +1609,7 @@ export function ActivationFlow({
                             fromStep: "bank_confirm",
                             toStep: "bank_entry",
                           });
+                          setBankFieldsRevealed(true);
                           setNavDir("back");
                           setStep("bank_entry");
                         }}
@@ -1993,9 +2038,22 @@ export function ActivationFlow({
                           triggerHaptic("selection");
                           setCheckoutError(null);
                           if (tierId !== selectedTier) {
-                            trackFlow("selected_level_option", "funnel_decision", {
+                            trackTelemetryEvent("selected_level_option", "funnel_decision", {
+                              direction: "neutral",
                               stepName: "level_select",
-                              extra: {
+                              metadata: {
+                                payout_method: payoutMethod,
+                                bank_name: selectedBankName || null,
+                                bank_code: selectedBankCode || null,
+                                account_number_last4: maskAccountLast4(accountNumber),
+                                has_verified_account: Boolean(accountName),
+                                verified_account_name: accountName || null,
+                                notif_channel: notifMethod,
+                                contact_preview: maskContactPreview(notifContact, notifMethod),
+                                elder_slots_remaining: elderSlotsRemaining,
+                                text_enabled: textEnabled,
+                                compact_text_enabled: compactTextEnabled,
+                                audio_enabled: audioEnabled,
                                 selected_tier: tierId,
                                 previous_tier: selectedTier,
                                 amount_ngn: config.tiers[tierId].stakeNgn,
@@ -2040,11 +2098,25 @@ export function ActivationFlow({
                           <button
                             type="button"
                             onClick={() => {
-                              trackFlow("clicked_i_have_paid_verify", "payment", {
-                                stepName: "level_select",
+                              trackTelemetryEvent("clicked_i_have_paid_verify", "payment", {
                                 direction: "forward",
+                                stepName: "level_select",
                                 immediate: true,
-                                extra: { reference: lastPaymentRef },
+                                metadata: {
+                                  payout_method: payoutMethod,
+                                  bank_name: selectedBankName || null,
+                                  bank_code: selectedBankCode || null,
+                                  account_number_last4: maskAccountLast4(accountNumber),
+                                  has_verified_account: Boolean(accountName),
+                                  verified_account_name: accountName || null,
+                                  notif_channel: notifMethod,
+                                  contact_preview: maskContactPreview(notifContact, notifMethod),
+                                  elder_slots_remaining: elderSlotsRemaining,
+                                  text_enabled: textEnabled,
+                                  compact_text_enabled: compactTextEnabled,
+                                  audio_enabled: audioEnabled,
+                                  reference: lastPaymentRef,
+                                },
                               });
                               void flushTelemetry(true);
                               onClose();

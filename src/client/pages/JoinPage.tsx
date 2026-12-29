@@ -223,24 +223,18 @@ export function JoinPage() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  // Sync URL ?ref= changes while mounted (unless user explicitly edited/cleared the code)
-  useEffect(() => {
-    if (urlRef && !userEditedRef) {
-      setReferralCode(urlRef);
-      setShowRefInput(true);
-    }
-  }, [urlRef, userEditedRef]);
-
-  // Live friend-code lookup (supports 3-char Nigerian codes like ADE/AYO/OLA/ADA, never flashes stale preview)
-  const cleanReferralCode = sanitizeReferralCode(referralCode);
+  // Derive active referral code/visibility from URL unless user explicitly edited/cleared the input
+  const effectiveReferralCode = userEditedRef ? referralCode : urlRef || referralCode;
+  const effectiveShowRefInput = showRefInput || (!userEditedRef && Boolean(urlRef));
+  const cleanReferralCode = sanitizeReferralCode(effectiveReferralCode);
   useEffect(() => {
     if (cleanReferralCode.length < 3) {
-      setRefLookup({ status: "idle", queriedCode: "", referrer: null });
       return;
     }
     let cancelled = false;
-    setRefLookup({ status: "checking", queriedCode: cleanReferralCode, referrer: null });
     const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      setRefLookup({ status: "checking", queriedCode: cleanReferralCode, referrer: null });
       void apiFetch<{ referralCode: string; displayName: string; city: string }>(
         `/api/public/referral/${encodeURIComponent(cleanReferralCode)}`,
       )
@@ -268,7 +262,7 @@ export function JoinPage() {
   const isInvalidReferral =
     refLookup.status === "invalid" && refLookup.queriedCode === cleanReferralCode && cleanReferralCode.length >= 3;
   const isCheckingReferral =
-    refLookup.status === "checking" && refLookup.queriedCode === cleanReferralCode && cleanReferralCode.length >= 3;
+    cleanReferralCode.length >= 3 && (refLookup.queriedCode !== cleanReferralCode || refLookup.status === "checking");
 
   const handleClearReferral = () => {
     triggerHaptic("light");
@@ -809,13 +803,13 @@ export function JoinPage() {
               </div>
 
               {/* Optional friend invite code (always editable & clearable — never traps users!) */}
-              {showRefInput ? (
+              {effectiveShowRefInput ? (
                 <div className="space-y-1.5 pt-2 border-t border-sand">
                   <div className="flex items-center justify-between gap-2">
                     <label className="block text-sm font-semibold text-ink" htmlFor="joinRef">
                       Friend&apos;s invite code (optional)
                     </label>
-                    {referralCode && (
+                    {effectiveReferralCode && (
                       <button
                         type="button"
                         onClick={handleClearReferral}
@@ -828,7 +822,7 @@ export function JoinPage() {
                   <input
                     id="joinRef"
                     type="text"
-                    value={referralCode}
+                    value={effectiveReferralCode}
                     onPaste={(e) => {
                       const pasted = e.clipboardData.getData("text");
                       if (pasted) {
@@ -867,7 +861,7 @@ export function JoinPage() {
                       spelling or tap <strong>Clear code</strong> to continue without one.
                     </p>
                   )}
-                  {!isCheckingReferral && !activeReferrerPreview && !isInvalidReferral && referralCode.length > 0 && cleanReferralCode.length < 3 && (
+                  {!isCheckingReferral && !activeReferrerPreview && !isInvalidReferral && effectiveReferralCode.length > 0 && cleanReferralCode.length < 3 && (
                     <p className="text-xs text-ink-muted">Invite codes are at least 3 letters, or tap Clear code to skip.</p>
                   )}
                 </div>

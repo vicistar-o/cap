@@ -137,6 +137,7 @@ export default tseslint.config(
         ExportedHandler: "readonly",
         Fetcher: "readonly",
         HeadersInit: "readonly",
+        RequestInit: "readonly",
       },
     },
   },

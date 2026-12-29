@@ -18,6 +18,19 @@ export function ExitIntentInquiry({
   onResume: () => void;
   onSkip: () => void;
 }) {
+  if (!open || typeof document === "undefined") return null;
+  return <ExitIntentInquiryModal source={source} onResume={onResume} onSkip={onSkip} />;
+}
+
+function ExitIntentInquiryModal({
+  source,
+  onResume,
+  onSkip,
+}: {
+  source: string;
+  onResume: () => void;
+  onSkip: () => void;
+}) {
   const [stage, setStage] = useState<"need_help" | "inquiry_sent">("need_help");
   const [selectedMode, setSelectedMode] = useState<"none" | "voice" | "type">("none");
   const [question, setQuestion] = useState("");
@@ -26,15 +39,6 @@ export function ExitIntentInquiry({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) {
-      setStage("need_help");
-      setSelectedMode("none");
-      setQuestion("");
-      setVoiceNote(null);
-      setSubmitting(false);
-      setError(null);
-      return;
-    }
     trackTelemetryEvent(
       stage === "inquiry_sent" ? "viewed_inquiry_confirmation" : "viewed_exit_intent_inquiry",
       "funnel_step",
@@ -42,9 +46,7 @@ export function ExitIntentInquiry({
         metadata: { source, stage },
       },
     );
-  }, [open, source, stage]);
-
-  if (!open || typeof document === "undefined") return null;
+  }, [source, stage]);
 
   const isDetailedEnough = question.trim().length >= 3;
   const hasVoice = Boolean(voiceNote);

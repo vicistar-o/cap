@@ -54,21 +54,10 @@ export function DashboardPage() {
   const [countdownLabel, setCountdownLabel] = useState(() => formatNextWednesdayCountdown());
 
   const effectiveMember = data?.member ?? authMember;
-
-  useEffect(() => {
-    if (wantsDirectLevelSelect) {
-      setActivationInitialStep("level_select");
-      setActivationOpen(true);
-    }
-  }, [wantsDirectLevelSelect]);
-
-  useEffect(() => {
-    if (pendingOpenAfterConfig && config) {
-      setPendingOpenAfterConfig(false);
-      setActivationInitialStep("payout_method");
-      setActivationOpen(true);
-    }
-  }, [pendingOpenAfterConfig, config]);
+  const effectiveActivationOpen = activationOpen || wantsDirectLevelSelect;
+  const effectiveActivationInitialStep: "payout_method" | "level_select" = wantsDirectLevelSelect
+    ? "level_select"
+    : activationInitialStep;
 
   // Track initial dashboard arrival once member is known
   const trackedDashboardStatusRef = useCallback((status: string, extra?: Record<string, unknown>) => {
@@ -255,7 +244,7 @@ export function DashboardPage() {
             <button
               type="button"
               disabled={openingConfig}
-              onClick={() => {
+              onClick={async () => {
                 trackTelemetryEvent("clicked_choose_level_and_join_cta", "button_click", {
                   stepName: "dashboard_view",
                   direction: "forward",
@@ -269,7 +258,12 @@ export function DashboardPage() {
                 void flushTelemetry(false);
                 if (!config) {
                   setPendingOpenAfterConfig(true);
-                  void refreshConfig();
+                  const loaded = await refreshConfig();
+                  setPendingOpenAfterConfig(false);
+                  if (loaded) {
+                    setActivationInitialStep("payout_method");
+                    setActivationOpen(true);
+                  }
                   return;
                 }
                 setActivationInitialStep("payout_method");
@@ -294,8 +288,8 @@ export function DashboardPage() {
 
         {config && (
           <ActivationFlow
-            open={activationOpen}
-            initialStep={activationInitialStep}
+            open={effectiveActivationOpen}
+            initialStep={effectiveActivationInitialStep}
             member={effectiveMember}
             config={config}
             elderSlotsRemaining={elderSlotsRemaining}

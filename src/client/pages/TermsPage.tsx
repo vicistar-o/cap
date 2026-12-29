@@ -42,6 +42,12 @@ const TERMS_SECTIONS = [
       "We may update these Terms of Participation from time to time to keep rules clear and accurate. Continued use of the platform after updates are posted means you accept the revised terms. These terms operate in accordance with applicable laws of the Federal Republic of Nigeria.",
     ],
   },
+  {
+    title: "7. Operator & Contact",
+    body: [
+      "The Community Agent Program is operated by VelocityWork Community Services, Lagos, Federal Republic of Nigeria. For general support, account questions, or feedback, contact support@velocitywork.xyz.",
+    ],
+  },
 ];
 
 export function TermsPage() {
@@ -60,9 +66,20 @@ export function TermsPage() {
         </div>
 
         <p className="text-base text-ink-body leading-relaxed">
-          Please read these terms calmly before using the Community Agent Program. By creating an account or using
-          our public pages, you agree to these simple rules.
+          Please read these terms calmly before using the Community Agent Program, operated by VelocityWork Community
+          Services. By creating an account or using our public pages, you agree to these simple rules.
         </p>
+
+        <div className="rounded-2xl bg-ivory border border-border-warm p-4 sm:p-5 space-y-1.5 text-sm sm:text-base text-ink-body">
+          <div className="font-semibold text-emerald-deep">Operator &amp; Contact</div>
+          <div>VelocityWork Community Services (Community Agent Program) · Lagos, Federal Republic of Nigeria</div>
+          <div className="text-sm pt-0.5">
+            Support:{" "}
+            <a href="mailto:support@velocitywork.xyz" className="font-semibold text-emerald-deep underline underline-offset-2">
+              support@velocitywork.xyz
+            </a>
+          </div>
+        </div>
 
         <div className="divide-y divide-border-warm">
           {TERMS_SECTIONS.map((section) => (

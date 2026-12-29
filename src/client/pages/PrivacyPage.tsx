@@ -41,7 +41,7 @@ const PRIVACY_SECTIONS = [
   {
     title: "6. Your Choices & Deletion Requests",
     body: [
-      "You can update your profile and shop details inside your signed-in account at any time. To ask a question about your personal data or request access, correction, or deletion of your account and data, please contact a Community Agent Program operator through your signed-in support channel or official platform contact.",
+      "You can update your profile and shop details inside your signed-in account at any time. To ask a question about your personal data or request access, correction, or deletion of your account and data under the Nigeria Data Protection Act (NDPA), email privacy@velocitywork.xyz with your registered phone number. We process verified requests within 7 business days.",
     ],
   },
   {
@@ -68,9 +68,28 @@ export function PrivacyPage() {
         </div>
 
         <p className="text-base text-ink-body leading-relaxed">
-          Community Agent Program respects your privacy. This policy explains how we handle personal information across
-          our website and community member services in Nigeria.
+          VelocityWork Community Services (operating the Community Agent Program) respects your privacy. This policy
+          explains how we handle personal information across our website and community member services in Nigeria.
         </p>
+
+        <div className="rounded-2xl bg-ivory border border-border-warm p-4 sm:p-5 space-y-1.5 text-sm sm:text-base text-ink-body">
+          <div className="font-semibold text-emerald-deep">Data Controller &amp; Contact</div>
+          <div>VelocityWork Community Services (Community Agent Program) · Lagos, Federal Republic of Nigeria</div>
+          <div className="flex flex-wrap gap-x-5 gap-y-1 pt-0.5 text-sm">
+            <span>
+              Privacy:{" "}
+              <a href="mailto:privacy@velocitywork.xyz" className="font-semibold text-emerald-deep underline underline-offset-2">
+                privacy@velocitywork.xyz
+              </a>
+            </span>
+            <span>
+              Support:{" "}
+              <a href="mailto:support@velocitywork.xyz" className="font-semibold text-emerald-deep underline underline-offset-2">
+                support@velocitywork.xyz
+              </a>
+            </span>
+          </div>
+        </div>
 
         <div className="divide-y divide-border-warm">
           {PRIVACY_SECTIONS.map((section) => (
