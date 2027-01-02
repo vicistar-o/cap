@@ -149,6 +149,8 @@ export const EVENT_NAME_LABELS: Record<string, string> = {
   audio_playback_error: "Audio playback error",
   clicked_join_pay_after_audio: "Tapped pay after audio",
   clicked_join_pay_audio_disabled: "Tapped pay (audio off)",
+  tapped_locked_audio_cta_to_play: "Tapped locked CTA to play audio",
+  exit_prompt_intercepted_final_step: "Hesitated on final payment step",
   clicked_take_seat_and_join_cta: "Tapped join CTA",
   viewed_step_level_select: "Viewed level selection",
   selected_level_option: "Selected level option",

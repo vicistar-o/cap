@@ -230,7 +230,7 @@ export function DashboardPage() {
 
             <p className="text-[14.5px] sm:text-[16.5px] text-ink-body leading-[1.58] sm:leading-[1.68] max-w-[38ch] mx-auto">
               The family, relations, and friends who already trust your word are our strength here. Guide them in,
-              keep up with our simple daily missions, and watch good work return to our hands each week.
+              keep up with our simple daily missions, and watch good work return to your hands each week.
             </p>
           </div>
 
