@@ -2285,7 +2285,7 @@ export function ActivationFlow({
                       </div>
                     )}
 
-                    {/* Beat 3 (audio ON) / Beat 2 (audio OFF): Balanced Money Card (warm natural local phrasing) */}
+                    {/* Beat 3 (audio ON) / Beat 2 (audio OFF): Two-column Money Card (big crossed-out anchor, smaller calm entry) */}
                     <div
                       className={
                         shouldStaggerFinal
@@ -2297,35 +2297,38 @@ export function ActivationFlow({
                     >
                       {hasAnchorDiscount ? (
                         <div className="rounded-2xl bg-paper border-2 border-emerald-deep/75 p-[clamp(0.75rem,1.6dvh,1rem)] space-y-2.5 shadow-sm">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-ink-muted">
-                              Today&apos;s Special Entry
-                            </span>
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-gold-soft text-gold-ink border border-border-gold num shrink-0">
-                              Save {formatNgn(savingsNgn)}
-                            </span>
-                          </div>
+                          <div className="flex items-end justify-between gap-3 border-b border-sand pb-2.5">
+                            <div className="space-y-1 min-w-0">
+                              <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-ink-muted">
+                                Standard entry
+                              </span>
+                              <span className="block font-display text-[clamp(1.75rem,6.4vw,2.2rem)] font-bold line-through text-ink-muted decoration-ink-muted/75 decoration-2 tracking-tight leading-none num">
+                                {formatNgn(anchorPriceNgn)}
+                              </span>
+                            </div>
 
-                          <div className="flex items-baseline flex-wrap gap-x-2.5 gap-y-0.5 border-b border-sand pb-2.5">
-                            <span className="font-display text-[clamp(1.85rem,6.5vw,2.35rem)] font-bold text-emerald-deep tracking-tight leading-none num">
-                              {formatNgn(entryPriceNgn)}
-                            </span>
-                            <span className="text-base sm:text-lg line-through text-ink-muted font-semibold decoration-ink-muted/70 decoration-2 num">
-                              {formatNgn(anchorPriceNgn)}
-                            </span>
-                            <span className="text-xs font-semibold text-ink-muted">one-time</span>
+                            <div className="text-right shrink-0 space-y-1">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-gold-soft text-gold-ink border border-border-gold num">
+                                Save {formatNgn(savingsNgn)}
+                              </span>
+                              <div className="font-display text-[clamp(1.25rem,4.6vw,1.55rem)] font-bold text-emerald-deep tracking-tight leading-none num">
+                                {formatNgn(entryPriceNgn)}
+                              </div>
+                              <span className="block text-[11px] font-semibold text-ink-muted">One-time only</span>
+                            </div>
                           </div>
 
                           <p className="text-[13.5px] font-semibold text-ink leading-snug break-words">
-                            Instead of <span className="num">{formatNgn(anchorPriceNgn)}</span>, your seat today is only{" "}
-                            <strong className="text-emerald-deep num">{formatNgn(entryPriceNgn)}</strong> — paid once,
-                            yours permanently.
+                            You qualified for a surprise reduction — your one-time seat today is only{" "}
+                            <strong className="text-emerald-deep num">{formatNgn(entryPriceNgn)}</strong>.
                           </p>
 
                           <p className="rounded-xl bg-parchment/80 border border-border-warm px-3 py-2 text-xs text-ink-body leading-snug break-words">
-                            <strong className="text-ink">Kept open for you right now:</strong> Finish on this page to
-                            lock in <strong className="text-emerald-deep num">{formatNgn(entryPriceNgn)}</strong> while
-                            it is still open.
+                            <strong className="text-ink">Waiting for you right now:</strong> Stay on this page and
+                            complete your seat today at{" "}
+                            <strong className="text-emerald-deep num">{formatNgn(entryPriceNgn)}</strong>, while the
+                            normal <span className="num font-semibold">{formatNgn(anchorPriceNgn)}</span> is still
+                            reduced for you.
                           </p>
                         </div>
                       ) : (
