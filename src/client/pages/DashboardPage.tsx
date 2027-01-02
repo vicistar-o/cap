@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
@@ -30,6 +30,12 @@ import { ProgressBar, StatTile } from "../components/ui/Primitives";
 import { useAuth } from "../context/AuthContext";
 import { useSystemConfig } from "../context/ConfigContext";
 import { ApiError, apiFetch } from "../lib/api";
+import {
+  createFlowHistoryLadder,
+  readPendingPaymentRef,
+  unwindAllActiveLadders,
+  type FlowHistoryLadder,
+} from "../lib/historyGuard";
 import { getMetaAttributionPayload } from "../lib/metaAttribution";
 import { trackMetaInitiateCheckout } from "../lib/metaPixel";
 import { getCanonicalOrigin } from "../lib/referral";
@@ -52,13 +58,62 @@ export function DashboardPage() {
   const [activationInitialStep, setActivationInitialStep] = useState<"payout_method" | "final_commitment">(
     wantsDirectFinalStep ? "final_commitment" : "payout_method",
   );
+  const [prevStepParam, setPrevStepParam] = useState<string | null>(stepParam);
   const [countdownLabel, setCountdownLabel] = useState(() => formatNextWednesdayCountdown());
+  const primedLadderRef = useRef<FlowHistoryLadder | null>(null);
+
+  // Consume ?step=final_commitment / ?step=level_select ONCE into local state
+  if (stepParam !== prevStepParam) {
+    setPrevStepParam(stepParam);
+    if (wantsDirectFinalStep) {
+      setActivationInitialStep("final_commitment");
+      setActivationOpen(true);
+    }
+  }
+
+  // Strip ?step= cleanly before ActivationFlow mounts so replaceState never races pushState
+  useEffect(() => {
+    if (!wantsDirectFinalStep) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("step");
+    setSearchParams(next, { replace: true });
+  }, [wantsDirectFinalStep, searchParams, setSearchParams]);
+
+  useEffect(() => {
+    return () => {
+      if (primedLadderRef.current) {
+        primedLadderRef.current.destroy();
+        primedLadderRef.current = null;
+      }
+    };
+  }, []);
+
+  const consumePrimedLadder = useCallback(() => {
+    const ladder = primedLadderRef.current;
+    primedLadderRef.current = null;
+    return ladder;
+  }, []);
 
   const effectiveMember = data?.member ?? authMember;
-  const effectiveActivationOpen = activationOpen || wantsDirectFinalStep;
-  const effectiveActivationInitialStep: "payout_method" | "final_commitment" = wantsDirectFinalStep
-    ? "final_commitment"
-    : activationInitialStep;
+  const prevMemberStatusRef = useRef<string | undefined>(effectiveMember?.status);
+
+  // #3: If membership flips pending_payment -> active (e.g. webhook during bank app switch)
+  // while ActivationFlow is open, unwind all guard ladders cleanly before unmounting it.
+  useEffect(() => {
+    const prev = prevMemberStatusRef.current;
+    prevMemberStatusRef.current = effectiveMember?.status;
+    if (prev === "pending_payment" && effectiveMember?.status === "active" && activationOpen) {
+      void unwindAllActiveLadders().then(() => {
+        setActivationOpen(false);
+        setActivationInitialStep("payout_method");
+      });
+    }
+  }, [effectiveMember?.status, activationOpen]);
+
+  const pendingPayment =
+    effectiveMember?.status === "pending_payment" && !activationOpen
+      ? readPendingPaymentRef(effectiveMember.id)
+      : null;
 
   // Track initial dashboard arrival once member is known
   const trackedDashboardStatusRef = useCallback((status: string, extra?: Record<string, unknown>) => {
@@ -191,9 +246,10 @@ export function DashboardPage() {
 
   const greeting = getTimeGreeting();
 
-  // Render the calm unpaid dashboard immediately from AuthContext (zero skeleton flash after signup/login)
-  if (effectiveMember?.status === "pending_payment") {
-    if (wantsDirectFinalStep && !config) {
+  // Render the calm unpaid dashboard immediately from AuthContext (zero skeleton flash after signup/login).
+  // #3: Keep this branch mounted while ActivationFlow is unwinding after a webhook flips status to active.
+  if (effectiveMember?.status === "pending_payment" || (effectiveMember && activationOpen)) {
+    if ((wantsDirectFinalStep || (activationOpen && activationInitialStep === "final_commitment")) && !config) {
       return <PageLoadingSkeleton message="Preparing your final step…" />;
     }
     const elderSlotsRemaining = data?.elderSlotsRemaining ?? config?.rules.elderMaxSlots ?? 200;
@@ -246,6 +302,12 @@ export function DashboardPage() {
               type="button"
               disabled={openingConfig}
               onClick={async () => {
+                // Prime 2 gesture-backed history guard entries synchronously inside click handler (before any await)
+                if (!primedLadderRef.current) {
+                  const ladder = createFlowHistoryLadder("capActivationGuard");
+                  ladder.seed(2);
+                  primedLadderRef.current = ladder;
+                }
                 trackTelemetryEvent("clicked_choose_level_and_join_cta", "button_click", {
                   stepName: "dashboard_view",
                   direction: "forward",
@@ -264,6 +326,10 @@ export function DashboardPage() {
                   if (loaded) {
                     setActivationInitialStep("payout_method");
                     setActivationOpen(true);
+                  } else if (primedLadderRef.current) {
+                    const unused = primedLadderRef.current;
+                    primedLadderRef.current = null;
+                    void unused.unwindToBase();
                   }
                   return;
                 }
@@ -284,22 +350,30 @@ export function DashboardPage() {
                 </>
               )}
             </button>
+
+            {pendingPayment && (
+              <Link
+                to={`/payment/verify?reference=${encodeURIComponent(pendingPayment.reference)}`}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border-emerald bg-emerald-soft/75 hover:bg-emerald-soft px-4 py-2 text-xs sm:text-[13px] font-semibold text-emerald-deep transition-colors"
+              >
+                <span>Already completed your transfer? Verify my payment</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              </Link>
+            )}
           </div>
         </div>
 
-        {config && (
+        {config && !wantsDirectFinalStep && (
           <ActivationFlow
-            open={effectiveActivationOpen}
-            initialStep={effectiveActivationInitialStep}
+            open={activationOpen}
+            initialStep={activationInitialStep}
             member={effectiveMember}
             config={config}
             elderSlotsRemaining={elderSlotsRemaining}
+            consumePrimedLadder={consumePrimedLadder}
             onClose={() => {
               setActivationOpen(false);
               setActivationInitialStep("payout_method");
-              if (searchParams.has("step")) {
-                setSearchParams({}, { replace: true });
-              }
             }}
             onMemberUpdated={async () => {
               await load();

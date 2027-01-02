@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic, Square, Trash2 } from "lucide-react";
 import { triggerHaptic } from "../../lib/haptics";
 
@@ -16,37 +16,87 @@ export function VoiceNoteRecorder({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(0);
+  const previewUrlRef = useRef<string | null>(null);
 
-  const cleanupMedia = () => {
+  const releaseTracksAndTimer = useCallback(() => {
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      });
       streamRef.current = null;
     }
-  };
+  }, []);
+
+  const stopRecording = useCallback(() => {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+      } catch {
+        // Ignore stop errors if already stopping/inactive
+      }
+    }
+    if (mountedRef.current) {
+      setRecording(false);
+    }
+    releaseTracksAndTimer();
+  }, [releaseTracksAndTimer]);
+
+  const discardAndReleaseAll = useCallback(() => {
+    const recorder = recorderRef.current;
+    if (recorder) {
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      if (recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {
+          // Ignore stop errors on unmount
+        }
+      }
+      recorderRef.current = null;
+    }
+    chunksRef.current = [];
+    releaseTracksAndTimer();
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+  }, [releaseTracksAndTimer]);
 
   useEffect(() => {
-    return () => {
-      cleanupMedia();
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    mountedRef.current = true;
+    const handlePageHide = () => {
+      stopRecording();
     };
-  }, [previewUrl]);
-
-  const stopRecording = () => {
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
-      recorderRef.current.stop();
-    }
-    setRecording(false);
-    cleanupMedia();
-  };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        stopRecording();
+      }
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener("pagehide", handlePageHide);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      discardAndReleaseAll();
+    };
+  }, [discardAndReleaseAll, stopRecording]);
 
   const startRecording = async () => {
     setError(null);
@@ -56,6 +106,10 @@ export function VoiceNoteRecorder({
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       chunksRef.current = [];
       const mimeType = MediaRecorder.isTypeSupported("audio/webm")
@@ -67,9 +121,11 @@ export function VoiceNoteRecorder({
       recorderRef.current = recorder;
 
       recorder.ondataavailable = (e) => {
+        if (!mountedRef.current) return;
         if (e.data.size > 0) chunksRef.current.push(e.data);
       };
       recorder.onstop = () => {
+        if (!mountedRef.current) return;
         const mime = recorder.mimeType || "audio/webm";
         const blob = new Blob(chunksRef.current, { type: mime });
         const durationSec = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
@@ -77,10 +133,15 @@ export function VoiceNoteRecorder({
           setError("Voice note was too long. Please keep it shorter (under 45 seconds) or type a message.");
           return;
         }
+        if (previewUrlRef.current) {
+          URL.revokeObjectURL(previewUrlRef.current);
+        }
         const url = URL.createObjectURL(blob);
+        previewUrlRef.current = url;
         setPreviewUrl(url);
         const reader = new FileReader();
         reader.onloadend = () => {
+          if (!mountedRef.current) return;
           if (typeof reader.result === "string") {
             onAudioReady({ dataUrl: reader.result, mime, durationSec });
           }
@@ -95,6 +156,7 @@ export function VoiceNoteRecorder({
       triggerHaptic("medium");
 
       timerRef.current = window.setInterval(() => {
+        if (!mountedRef.current) return;
         const elapsed = Math.floor((Date.now() - startTimeRef.current) / 1000);
         setSeconds(elapsed);
         if (elapsed >= MAX_RECORDING_SECONDS) {
@@ -102,14 +164,19 @@ export function VoiceNoteRecorder({
         }
       }, 250);
     } catch {
-      cleanupMedia();
-      setError("Microphone access was denied. You can type a short message instead.");
+      releaseTracksAndTimer();
+      if (mountedRef.current) {
+        setError("Microphone access was denied. You can type a short message instead.");
+      }
     }
   };
 
   const handleClear = () => {
     triggerHaptic("light");
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
     setPreviewUrl(null);
     setSeconds(0);
     setError(null);

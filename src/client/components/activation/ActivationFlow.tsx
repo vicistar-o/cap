@@ -29,6 +29,14 @@ import { formatNgn } from "../../../shared/tiers";
 import type { MemberMe, SystemConfigBundle } from "../../../shared/types";
 import { ApiError, apiFetch } from "../../lib/api";
 import { triggerHaptic } from "../../lib/haptics";
+import {
+  createFlowHistoryLadder,
+  isKorapayOverlayOpen,
+  readPendingPaymentRef,
+  registerCapturePopHandler,
+  savePendingPaymentRef,
+  type FlowHistoryLadder,
+} from "../../lib/historyGuard";
 import { openKorapayInlineCheckout, preloadKorapayScript } from "../../lib/korapayInline";
 import { getMetaAttributionPayload } from "../../lib/metaAttribution";
 import { trackMetaInitiateCheckout, trackMetaViewContent } from "../../lib/metaPixel";
@@ -91,6 +99,7 @@ export function ActivationFlow({
   member,
   config,
   elderSlotsRemaining,
+  consumePrimedLadder,
   onClose,
   onMemberUpdated,
 }: {
@@ -99,6 +108,7 @@ export function ActivationFlow({
   member: MemberMe;
   config: SystemConfigBundle;
   elderSlotsRemaining: number;
+  consumePrimedLadder?: () => FlowHistoryLadder | null;
   onClose: () => void;
   onMemberUpdated: () => Promise<void>;
 }) {
@@ -145,7 +155,7 @@ export function ActivationFlow({
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [audioQualified, setAudioQualified] = useState(false);
   const [audioError, setAudioError] = useState(false);
-  const [finalCtaReady, setFinalCtaReady] = useState(initialStep === "final_commitment");
+  const [finalRevealedOnce, setFinalRevealedOnce] = useState(initialStep === "final_commitment");
 
   // Single-price entry checkout (Starter tier with optional discount anchor — direct Korapay launch)
   const [checkoutBusy, setCheckoutBusy] = useState(false);
@@ -153,11 +163,17 @@ export function ActivationFlow({
   const [lastPaymentRef, setLastPaymentRef] = useState<string | null>(null);
 
   const verifyBtnRef = useRef<HTMLButtonElement>(null);
+  const mountedRef = useRef(true);
   const stepRef = useRef<ActivationStep>(step);
   const exitViewRef = useRef<ExitView>(exitView);
   const showReaderRef = useRef(showExplainerReader);
-  const guardPushedRef = useRef(false);
+  const bankPickerOpenRef = useRef(bankPickerOpen);
+  const checkoutBusyRef = useRef(checkoutBusy);
+  const inquiryBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const ladderRef = useRef<FlowHistoryLadder | null>(null);
   const closingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  const consumePrimedLadderRef = useRef(consumePrimedLadder);
   const finalCommitmentBackInterceptedRef = useRef(false);
   const verifyTimersRef = useRef<number[]>([]);
   const compactTimerRef = useRef<number | null>(null);
@@ -187,6 +203,10 @@ export function ActivationFlow({
     stepRef.current = step;
     exitViewRef.current = exitView;
     showReaderRef.current = showExplainerReader;
+    bankPickerOpenRef.current = bankPickerOpen;
+    checkoutBusyRef.current = checkoutBusy;
+    onCloseRef.current = onClose;
+    consumePrimedLadderRef.current = consumePrimedLadder;
     flowSnapshotRef.current = {
       step,
       payoutMethod,
@@ -201,6 +221,10 @@ export function ActivationFlow({
     step,
     exitView,
     showExplainerReader,
+    bankPickerOpen,
+    checkoutBusy,
+    onClose,
+    consumePrimedLadder,
     payoutMethod,
     selectedBankCode,
     selectedBankName,
@@ -218,16 +242,18 @@ export function ActivationFlow({
       setIsPlaying(false);
       setExitView("none");
       setShowExplainerReader(false);
+      setBankPickerOpen(false);
     } else {
       const startStep = initialStep ?? "payout_method";
       setStep(startStep);
       setNavDir("forward");
+      setBankPickerOpen(false);
       setBankError(null);
       setNotifError(null);
       setCheckoutError(null);
-      setLastPaymentRef(null);
+      setLastPaymentRef(readPendingPaymentRef(member.id)?.reference ?? null);
       setAudioQualified(startStep === "final_commitment");
-      setFinalCtaReady(startStep === "final_commitment");
+      setFinalRevealedOnce(startStep === "final_commitment");
       setAudioError(false);
       setBankFieldsRevealed(false);
       setCompactUnlocked(false);
@@ -274,7 +300,16 @@ export function ActivationFlow({
     [elderSlotsRemaining, textEnabled, compactTextEnabled, audioEnabled],
   );
 
-  const clearTimers = () => {
+  const trackFlowRef = useRef(trackFlow);
+  useEffect(() => {
+    trackFlowRef.current = trackFlow;
+  }, [trackFlow]);
+
+  const registerInquiryBackHandler = useCallback((handler: (() => boolean) | null) => {
+    inquiryBackHandlerRef.current = handler;
+  }, []);
+
+  const clearTimers = useCallback(() => {
     verifyTimersRef.current.forEach((id) => window.clearTimeout(id));
     verifyTimersRef.current = [];
     if (compactTimerRef.current !== null) {
@@ -289,7 +324,7 @@ export function ActivationFlow({
       window.clearTimeout(readerFiveSecTimerRef.current);
       readerFiveSecTimerRef.current = null;
     }
-  };
+  }, []);
 
   const pauseAudio = useCallback(() => {
     if (audioRef.current) {
@@ -299,8 +334,54 @@ export function ActivationFlow({
         // Ignore
       }
     }
-    setIsPlaying(false);
+    if (mountedRef.current) {
+      setIsPlaying(false);
+    }
   }, []);
+
+  const closeLongReader = useCallback((opts?: { popCushion?: boolean }) => {
+    if (readerTimerRef.current !== null) {
+      window.clearTimeout(readerTimerRef.current);
+      readerTimerRef.current = null;
+    }
+    if (readerFiveSecTimerRef.current !== null) {
+      window.clearTimeout(readerFiveSecTimerRef.current);
+      readerFiveSecTimerRef.current = null;
+    }
+    showReaderRef.current = false;
+    setShowExplainerReader(false);
+    if (opts?.popCushion && ladderRef.current && ladderRef.current.getDepth() > 1) {
+      void ladderRef.current.popSilent(1);
+    }
+  }, []);
+
+  // Track mount status, pause audio on pagehide/unmount, reset checkoutBusy on bfcache restore,
+  // and clean up timers & ladder on unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    const handlePageHide = () => {
+      pauseAudio();
+    };
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted && !isKorapayOverlayOpen()) {
+        checkoutBusyRef.current = false;
+        setCheckoutBusy(false);
+      }
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("pageshow", handlePageShow);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("pageshow", handlePageShow);
+      pauseAudio();
+      clearTimers();
+      if (ladderRef.current) {
+        ladderRef.current.destroy();
+        ladderRef.current = null;
+      }
+    };
+  }, [clearTimers, pauseAudio]);
 
   // Upgrade bank list to full live 290-bank Korapay directory silently in background
   const loadLiveBanks = useCallback(async () => {
@@ -350,7 +431,8 @@ export function ActivationFlow({
     clearLegacyActivationStorage(member.id);
   }, [member.id]);
 
-  // On open: external side effects only (scroll lock, history guard, audio cleanup, telemetry)
+  // On open: external side effects only (scroll lock, history guard ladder, audio cleanup, telemetry)
+  // Uses trackFlowRef so updating elderSlotsRemaining mid-flow NEVER re-runs this effect!
   useEffect(() => {
     if (!open) {
       if (audioRef.current) {
@@ -361,7 +443,15 @@ export function ActivationFlow({
         }
       }
       clearTimers();
-      guardPushedRef.current = false;
+      if (ladderRef.current) {
+        const leftover = ladderRef.current;
+        ladderRef.current = null;
+        if (closingRef.current) {
+          leftover.destroy();
+        } else {
+          void leftover.unwindToBase();
+        }
+      }
       closingRef.current = false;
       prevTrackedStepRef.current = null;
       endTelemetryAttempt();
@@ -370,13 +460,18 @@ export function ActivationFlow({
 
     const origOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    closingRef.current = false;
 
-    if (!guardPushedRef.current) {
-      try {
-        window.history.pushState({ capActivationGuard: true }, "");
-        guardPushedRef.current = true;
-      } catch {
-        // Ignore restricted WebViews
+    if (!ladderRef.current) {
+      const primed = consumePrimedLadderRef.current?.() ?? null;
+      // #12: Only adopt primed ladder if user did not back out during async config load
+      if (primed && primed.getDepth() > 0) {
+        ladderRef.current = primed;
+      } else {
+        primed?.destroy();
+        const ladder = createFlowHistoryLadder("capActivationGuard");
+        ladder.seed(2);
+        ladderRef.current = ladder;
       }
     }
 
@@ -392,7 +487,7 @@ export function ActivationFlow({
       preloadKorapayScript();
     }
 
-    trackFlow("activation_flow_opened", "funnel_step", {
+    trackFlowRef.current("activation_flow_opened", "funnel_step", {
       stepName: startStep,
       direction: "forward",
     });
@@ -400,7 +495,7 @@ export function ActivationFlow({
     return () => {
       document.body.style.overflow = origOverflow;
     };
-  }, [open, initialStep, trackFlow]);
+  }, [open, initialStep, member.id, clearTimers]);
 
   // Automatically track every step view (including forward, back, and retries)
   useEffect(() => {
@@ -450,15 +545,24 @@ export function ActivationFlow({
     return () => window.clearTimeout(t);
   }, [open, step, isForward]);
 
-  // Brief reading pause on final_commitment when audio is OFF on forward arrival
+  // High-latency top-to-bottom staggered reveal + gentle haptics on first forward arrival at final_commitment
   useEffect(() => {
-    if (!open || step !== "final_commitment") return;
-    if (audioEnabled || !isForward || finalCtaReady) return;
-    const t = window.setTimeout(() => {
-      setFinalCtaReady(true);
-    }, 4000);
-    return () => window.clearTimeout(t);
-  }, [open, step, audioEnabled, isForward, finalCtaReady]);
+    if (!open || step !== "final_commitment" || !isForward || finalRevealedOnce || initialStep === "final_commitment" || exitView !== "none") {
+      return;
+    }
+    const timers: number[] = [];
+    if (audioEnabled) {
+      timers.push(window.setTimeout(() => triggerHaptic("light"), 2400));
+      timers.push(window.setTimeout(() => triggerHaptic("selection"), 5800));
+      timers.push(window.setTimeout(() => triggerHaptic("light"), 8800));
+      timers.push(window.setTimeout(() => setFinalRevealedOnce(true), 9700));
+    } else {
+      timers.push(window.setTimeout(() => triggerHaptic("selection"), 2400));
+      timers.push(window.setTimeout(() => triggerHaptic("light"), 6800));
+      timers.push(window.setTimeout(() => setFinalRevealedOnce(true), 7700));
+    }
+    return () => timers.forEach((id) => window.clearTimeout(id));
+  }, [open, step, audioEnabled, isForward, finalRevealedOnce, initialStep, exitView]);
 
   // Step 4A compact inline 9-second reading gate
   useEffect(() => {
@@ -522,140 +626,207 @@ export function ActivationFlow({
     [initialStep, textEnabled, accountName, accountNumber],
   );
 
-  const forceExitToDashboard = useCallback((reason = "skip_or_confirm") => {
-    pauseAudio();
-    clearTimers();
-    trackFlow("closed_activation_flow", "navigation", {
-      direction: "back",
-      immediate: true,
-      extra: {
-        reason,
-        closed_at_step: stepRef.current,
-        closed_at_exit_view: exitViewRef.current,
-      },
-    });
-    closingRef.current = true;
-    setExitView("none");
-    setShowExplainerReader(false);
-    if (guardPushedRef.current) {
-      guardPushedRef.current = false;
-      try {
-        window.history.back();
-      } catch {
-        // Ignore
-      }
-    }
-    onClose();
-  }, [onClose, pauseAudio, trackFlow]);
-
-  const goBackOneStep = useCallback((source: "ui" | "hardware" = "ui") => {
-    if (stepRef.current === "bank_verifying") return;
-    pauseAudio();
-    triggerHaptic("light");
-
-    if (showReaderRef.current) {
-      trackFlow("closed_long_explainer_reader", "engagement", {
+  const forceExitToDashboard = useCallback(
+    async (reason = "skip_or_confirm") => {
+      if (closingRef.current) return;
+      closingRef.current = true;
+      pauseAudio();
+      clearTimers();
+      trackFlowRef.current("closed_activation_flow", "navigation", {
         direction: "back",
-        extra: { source, scroll_milestones_count: readerScrollMilestonesRef.current.size },
+        immediate: true,
+        extra: {
+          reason,
+          closed_at_step: stepRef.current,
+          closed_at_exit_view: exitViewRef.current,
+        },
       });
-      setShowExplainerReader(false);
-      return;
-    }
-    if (exitViewRef.current === "inquiry") {
-      trackFlow("navigated_back_from_inquiry", "navigation", {
-        direction: "back",
-        extra: { source },
-      });
+      exitViewRef.current = "none";
+      showReaderRef.current = false;
+      bankPickerOpenRef.current = false;
       setExitView("none");
-      return;
-    }
-    if (exitViewRef.current === "exit_prompt") {
-      forceExitToDashboard(source === "hardware" ? "hardware_back_from_exit_prompt" : "ui_back_from_exit_prompt");
-      return;
-    }
-    // Catch hesitation right at the money screen once before stepping back
-    if (stepRef.current === "final_commitment" && !finalCommitmentBackInterceptedRef.current) {
-      finalCommitmentBackInterceptedRef.current = true;
-      trackFlow("exit_prompt_intercepted_final_step", "navigation", {
-        direction: "back",
-        extra: { source, from_step: "final_commitment" },
-      });
-      setExitView("exit_prompt");
-      return;
-    }
-    const prev = getPreviousStep(stepRef.current);
-    if (prev === "exit") {
-      trackFlow(
-        source === "hardware" ? "exit_prompt_intercepted_hardware" : "exit_prompt_intercepted_ui",
-        "navigation",
-        { direction: "back", extra: { from_step: stepRef.current } },
-      );
-      setExitView("exit_prompt");
-      return;
-    }
-    trackFlow(
-      source === "hardware" ? "navigated_back_hardware" : "navigated_back_ui",
-      "navigation",
-      {
-        direction: "back",
-        fromStep: stepRef.current,
-        toStep: prev,
-      },
-    );
-    if (prev === "bank_entry") setBankFieldsRevealed(true);
-    if (prev === "commitment_info") setCompactUnlocked(false);
-    setNavDir("back");
-    setStep(prev);
-  }, [forceExitToDashboard, getPreviousStep, pauseAudio, trackFlow]);
+      setShowExplainerReader(false);
+      setBankPickerOpen(false);
+      const ladder = ladderRef.current;
+      ladderRef.current = null;
+      if (ladder) {
+        await ladder.unwindToBase();
+      }
+      if (mountedRef.current) {
+        onCloseRef.current();
+      }
+    },
+    [clearTimers, pauseAudio],
+  );
 
-  // Hardware Back / popstate handler walks one step at a time
+  // #10: Unwind guard ladder cleanly and PUSH to /payment/verify so Back returns to /dashboard
+  const exitAndNavigate = useCallback(
+    async (url: string) => {
+      if (closingRef.current) return;
+      closingRef.current = true;
+      pauseAudio();
+      clearTimers();
+      exitViewRef.current = "none";
+      showReaderRef.current = false;
+      bankPickerOpenRef.current = false;
+      setExitView("none");
+      setShowExplainerReader(false);
+      setBankPickerOpen(false);
+      const ladder = ladderRef.current;
+      ladderRef.current = null;
+      if (ladder) {
+        await ladder.unwindToBase();
+      }
+      if (mountedRef.current) {
+        onCloseRef.current();
+      }
+      navigate(url);
+    },
+    [clearTimers, navigate, pauseAudio],
+  );
+
+  const goBackOneStep = useCallback(
+    (source: "ui" | "hardware" = "ui") => {
+      if (stepRef.current === "bank_verifying") return;
+      if (checkoutBusyRef.current || isKorapayOverlayOpen()) return;
+      pauseAudio();
+      triggerHaptic("light");
+
+      // M1: Close bank picker FIRST instead of jumping back to Step 1
+      if (bankPickerOpenRef.current) {
+        bankPickerOpenRef.current = false;
+        setBankPickerOpen(false);
+        if (source === "ui" && ladderRef.current && ladderRef.current.getDepth() > 1) {
+          void ladderRef.current.popSilent(1);
+        }
+        trackFlowRef.current("closed_bank_picker", "navigation", {
+          direction: "back",
+          extra: { source },
+        });
+        return;
+      }
+
+      if (showReaderRef.current) {
+        trackFlowRef.current("closed_long_explainer_reader", "engagement", {
+          direction: "back",
+          extra: { source, scroll_milestones_count: readerScrollMilestonesRef.current.size },
+        });
+        closeLongReader({ popCushion: source === "ui" });
+        return;
+      }
+
+      // M1: Let ExitIntentInquiry step back from voice/type -> none before closing back to exit_prompt
+      if (exitViewRef.current === "inquiry") {
+        if (inquiryBackHandlerRef.current?.()) {
+          return;
+        }
+        trackFlowRef.current("navigated_back_from_inquiry", "navigation", {
+          direction: "back",
+          extra: { source },
+        });
+        exitViewRef.current = "exit_prompt";
+        setExitView("exit_prompt");
+        return;
+      }
+
+      if (exitViewRef.current === "exit_prompt") {
+        void forceExitToDashboard(
+          source === "hardware" ? "hardware_back_from_exit_prompt" : "ui_back_from_exit_prompt",
+        );
+        return;
+      }
+
+      // Catch hesitation right at the money screen once before stepping back
+      if (stepRef.current === "final_commitment" && !finalCommitmentBackInterceptedRef.current) {
+        finalCommitmentBackInterceptedRef.current = true;
+        trackFlowRef.current("exit_prompt_intercepted_final_step", "navigation", {
+          direction: "back",
+          extra: { source, from_step: "final_commitment" },
+        });
+        exitViewRef.current = "exit_prompt";
+        setExitView("exit_prompt");
+        return;
+      }
+
+      const prev = getPreviousStep(stepRef.current);
+      if (prev === "exit") {
+        trackFlowRef.current(
+          source === "hardware" ? "exit_prompt_intercepted_hardware" : "exit_prompt_intercepted_ui",
+          "navigation",
+          { direction: "back", extra: { from_step: stepRef.current } },
+        );
+        exitViewRef.current = "exit_prompt";
+        setExitView("exit_prompt");
+        return;
+      }
+
+      trackFlowRef.current(
+        source === "hardware" ? "navigated_back_hardware" : "navigated_back_ui",
+        "navigation",
+        {
+          direction: "back",
+          fromStep: stepRef.current,
+          toStep: prev,
+        },
+      );
+
+      if (source === "ui" && ladderRef.current && ladderRef.current.getDepth() > 1) {
+        void ladderRef.current.popSilent(1);
+      }
+
+      bankPickerOpenRef.current = false;
+      setBankPickerOpen(false);
+      if (prev === "bank_entry") setBankFieldsRevealed(true);
+      if (prev === "commitment_info") setCompactUnlocked(false);
+      stepRef.current = prev;
+      setNavDir("back");
+      setStep(prev);
+    },
+    [closeLongReader, forceExitToDashboard, getPreviousStep, pauseAudio],
+  );
+
+  // Capture-phase Hardware Back handler (runs BEFORE React Router v7)
   useEffect(() => {
     if (!open) return;
-    const onPopState = () => {
-      if (closingRef.current) return;
+    const unregister = registerCapturePopHandler(() => {
+      // #8: Swallow rapid stray Back presses while exiting so /dashboard is not popped
+      if (closingRef.current) return true;
+      const ladder = ladderRef.current;
+
+      // C4: Never let hardware Back pop behind or orphan Korapay inline iframe
+      if (checkoutBusyRef.current || isKorapayOverlayOpen()) {
+        trackFlowRef.current("hardware_back_blocked_korapay", "navigation", {
+          direction: "back",
+          stepName: stepRef.current,
+        });
+        ladder?.rearmCurrent("korapay_active");
+        return true;
+      }
+
       if (stepRef.current === "bank_verifying") {
-        trackFlow("hardware_back_blocked_verifying", "navigation", {
+        trackFlowRef.current("hardware_back_blocked_verifying", "navigation", {
           direction: "back",
           stepName: "bank_verifying",
         });
-        try {
-          window.history.pushState({ capActivationGuard: true }, "");
-        } catch {
-          // Ignore
-        }
-        return;
+        ladder?.rearmCurrent("bank_verifying");
+        return true;
       }
-      const prev = getPreviousStep(stepRef.current);
+
       if (exitViewRef.current === "exit_prompt") {
-        guardPushedRef.current = false;
-        forceExitToDashboard("hardware_back_from_exit_prompt");
-        return;
+        void forceExitToDashboard("hardware_back_from_exit_prompt");
+        return true;
       }
-      if (showReaderRef.current || exitViewRef.current !== "none" || prev !== "exit") {
-        goBackOneStep("hardware");
-        try {
-          window.history.pushState({ capActivationGuard: true }, "");
-          guardPushedRef.current = true;
-        } catch {
-          // Ignore
-        }
-      } else {
-        trackFlow("exit_prompt_intercepted_hardware", "navigation", {
-          direction: "back",
-          extra: { from_step: stepRef.current },
-        });
-        setExitView("exit_prompt");
-        try {
-          window.history.pushState({ capActivationGuard: true }, "");
-          guardPushedRef.current = true;
-        } catch {
-          // Ignore
-        }
+
+      goBackOneStep("hardware");
+
+      // Re-arm cushion only if the ladder reached base (depth 0) while flow remains open
+      if (ladder && !closingRef.current && ladder.getDepth() <= 0) {
+        ladder.rearmCurrent(stepRef.current);
       }
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, [open, forceExitToDashboard, getPreviousStep, goBackOneStep, trackFlow]);
+      return true;
+    }, 100);
+    return unregister;
+  }, [open, forceExitToDashboard, goBackOneStep]);
 
   const filteredBanks = useMemo(() => {
     const q = bankSearch.trim().toLowerCase();
@@ -673,10 +844,15 @@ export function ActivationFlow({
     return [...prefixMatches, ...containsMatches];
   }, [banks, bankSearch]);
 
-  const goForward = (next: ActivationStep) => {
+  const goForward = (next: ActivationStep, opts?: { skipPush?: boolean }) => {
+    bankPickerOpenRef.current = false;
+    setBankPickerOpen(false);
     if (next === "bank_entry") setBankFieldsRevealed(false);
     if (next === "commitment_info") setCompactUnlocked(false);
-    if (next === "final_commitment") setFinalCtaReady(false);
+    if (!opts?.skipPush) {
+      ladderRef.current?.pushStep(next);
+    }
+    stepRef.current = next;
     setNavDir("forward");
     setStep(next);
   };
@@ -709,6 +885,10 @@ export function ActivationFlow({
         account_number_last4: maskAccountLast4(accountNumber),
       },
     });
+    // #2: Push "bank_confirm" synchronously inside click handler BEFORE the 5s NIBSS wait
+    // so Android Chrome's transient user activation has not expired when verification resolves.
+    ladderRef.current?.pushStep("bank_confirm");
+    stepRef.current = "bank_verifying";
     setStep("bank_verifying");
 
     verifyTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -761,11 +941,12 @@ export function ActivationFlow({
     const [result] = await Promise.all([resolveReq, minWait]);
     verifyTimersRef.current.forEach((id) => window.clearTimeout(id));
     verifyTimersRef.current = [];
+    if (!mountedRef.current) return;
 
     if (result.ok) {
       setAccountName(result.accountName);
       triggerHaptic("success");
-      trackFlow("bank_verification_succeeded", "verification", {
+      trackFlowRef.current("bank_verification_succeeded", "verification", {
         stepName: "bank_verifying",
         direction: "forward",
         extra: {
@@ -777,10 +958,11 @@ export function ActivationFlow({
         },
       });
       await onMemberUpdated().catch(() => {});
-      goForward("bank_confirm");
+      if (!mountedRef.current) return;
+      goForward("bank_confirm", { skipPush: true });
     } else {
       triggerHaptic("error");
-      trackFlow("bank_verification_failed", "verification", {
+      trackFlowRef.current("bank_verification_failed", "verification", {
         stepName: "bank_verifying",
         direction: "back",
         extra: {
@@ -790,6 +972,10 @@ export function ActivationFlow({
           error_message: result.error.slice(0, 140),
         },
       });
+      if (ladderRef.current && ladderRef.current.getDepth() > 1) {
+        void ladderRef.current.popSilent(1);
+      }
+      stepRef.current = "bank_entry";
       setBankError(result.error);
       setBankFieldsRevealed(true);
       setNavDir("back");
@@ -886,6 +1072,9 @@ export function ActivationFlow({
       trackFlow("long_explainer_gate_unlocked", "engagement", { stepName: "commitment_info" });
     }, 20000);
     trackFlow("opened_long_explainer_reader", "engagement", { stepName: "commitment_info" });
+    // #5: Push gesture-backed cushion synchronously before opening long reader
+    ladderRef.current?.pushStep("long_reader");
+    showReaderRef.current = true;
     setShowExplainerReader(true);
   };
 
@@ -927,12 +1116,16 @@ export function ActivationFlow({
     const hasAnchorDiscount = anchorPriceNgn > entryPriceNgn;
 
     setCheckoutError(null);
+    // #5: Push gesture-backed cushion synchronously on click before async checkout init / Korapay inline
+    ladderRef.current?.pushStep("korapay_inline");
+    checkoutBusyRef.current = true;
     setCheckoutBusy(true);
     triggerHaptic("medium");
     try {
       const res = await apiFetch<CheckoutPanelData>("/api/payments/initialize-stake", {
         body: { tier: entryTierId, metaAttribution: getMetaAttributionPayload() },
       });
+      savePendingPaymentRef(member.id, res.reference, res.targetTier);
       setLastPaymentRef(res.reference);
       trackMetaInitiateCheckout({
         reference: res.reference,
@@ -985,9 +1178,9 @@ export function ActivationFlow({
               },
             });
             void flushTelemetry(true);
+            checkoutBusyRef.current = false;
             setCheckoutBusy(false);
-            onClose();
-            navigate(`/payment/verify?reference=${encodeURIComponent(ref)}`);
+            void exitAndNavigate(`/payment/verify?reference=${encodeURIComponent(ref)}`);
           },
           onFailed: (msg) => {
             trackFlow("korapay_inline_failed", "payment", {
@@ -1001,7 +1194,11 @@ export function ActivationFlow({
                 error_message: (msg || "").slice(0, 140),
               },
             });
+            checkoutBusyRef.current = false;
             setCheckoutBusy(false);
+            if (ladderRef.current && ladderRef.current.getDepth() > 1) {
+              void ladderRef.current.popSilent(1);
+            }
             setCheckoutError(msg || "Payment was not completed. Please try again.");
           },
           onClose: () => {
@@ -1013,7 +1210,11 @@ export function ActivationFlow({
                 amount_ngn: res.amountNgn,
               },
             });
+            checkoutBusyRef.current = false;
             setCheckoutBusy(false);
+            if (ladderRef.current && ladderRef.current.getDepth() > 1) {
+              void ladderRef.current.popSilent(1);
+            }
           },
         });
         return;
@@ -1032,12 +1233,24 @@ export function ActivationFlow({
           },
         });
         void flushTelemetry(true);
+        // #4: Unwind guard ladder and reset busy BEFORE leaving for hosted checkout (bfcache safe)
+        const ladder = ladderRef.current;
+        ladderRef.current = null;
+        if (ladder) {
+          await ladder.unwindToBase();
+        }
+        checkoutBusyRef.current = false;
+        setCheckoutBusy(false);
         window.location.assign(res.checkoutUrl);
         return;
       }
 
       setCheckoutError(res.warning || "Could not open payment checkout right now. Please try again.");
+      checkoutBusyRef.current = false;
       setCheckoutBusy(false);
+      if (ladderRef.current && ladderRef.current.getDepth() > 1) {
+        void ladderRef.current.popSilent(1);
+      }
     } catch (err) {
       triggerHaptic("error");
       const msg = err instanceof ApiError ? err.message : "Could not start checkout.";
@@ -1046,7 +1259,11 @@ export function ActivationFlow({
         extra: { selected_tier: entryTierId, amount_ngn: entryPriceNgn, error_message: msg.slice(0, 140) },
       });
       setCheckoutError(msg);
+      checkoutBusyRef.current = false;
       setCheckoutBusy(false);
+      if (ladderRef.current && ladderRef.current.getDepth() > 1) {
+        void ladderRef.current.popSilent(1);
+      }
     }
   };
 
@@ -1066,6 +1283,8 @@ export function ActivationFlow({
   const displayBankName = selectedBankName || member.bank_name || "";
   const displayBankLast4 = (accountNumber || member.account_number || "").slice(-4);
   const audioRemainingSec = Math.max(0, Math.ceil((audioDuration || 47) - audioCurrentTime));
+  const shouldStaggerFinal =
+    isForward && !finalRevealedOnce && initialStep !== "final_commitment" && exitView === "none";
 
   return (
     <>
@@ -1097,6 +1316,10 @@ export function ActivationFlow({
           60% { transform: translateX(-4px); }
           80% { transform: translateX(4px); }
         }
+        @keyframes cap-final-reveal {
+          0% { opacity: 0; transform: translate3d(0, 14px, 0); pointer-events: none; }
+          100% { opacity: 1; transform: translate3d(0, 0, 0); pointer-events: auto; }
+        }
         .cap-anim-badge { animation: cap-badge-in 1.2s cubic-bezier(0.16, 1, 0.3, 1) both; }
         .cap-anim-q { animation: cap-slide-left 1.3s cubic-bezier(0.16, 1, 0.3, 1) 1.4s both; }
         .cap-anim-opt-1 { animation: cap-slide-left 0.45s cubic-bezier(0.16, 1, 0.3, 1) 3.1s both; }
@@ -1106,6 +1329,12 @@ export function ActivationFlow({
         .cap-anim-delayed-9s { opacity: 0; pointer-events: none; animation: cap-btn-emerge-9s 0.8s cubic-bezier(0.16, 1, 0.3, 1) 9s forwards; }
         .cap-anim-fade-30s { opacity: 0; animation: cap-cta-fade-30s 30s ease-out 5s forwards; }
         .cap-anim-shake { animation: cap-shake 0.55s ease-in-out; }
+        .cap-final-beat-1 { animation: cap-final-reveal 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0s both; }
+        .cap-final-beat-2-audio { opacity: 0; pointer-events: none; animation: cap-final-reveal 0.9s cubic-bezier(0.16, 1, 0.3, 1) 2.4s forwards; }
+        .cap-final-beat-3-audio { opacity: 0; pointer-events: none; animation: cap-final-reveal 1.0s cubic-bezier(0.16, 1, 0.3, 1) 5.8s forwards; }
+        .cap-final-beat-4-audio { opacity: 0; pointer-events: none; animation: cap-final-reveal 0.9s cubic-bezier(0.16, 1, 0.3, 1) 8.8s forwards; }
+        .cap-final-beat-2-noaudio { opacity: 0; pointer-events: none; animation: cap-final-reveal 1.0s cubic-bezier(0.16, 1, 0.3, 1) 2.4s forwards; }
+        .cap-final-beat-3-noaudio { opacity: 0; pointer-events: none; animation: cap-final-reveal 0.9s cubic-bezier(0.16, 1, 0.3, 1) 6.8s forwards; }
       `}</style>
 
       {/* Audio element for Step 4B explainer note (ultra-compressed 71KB Opus primary + 134KB AAC fallback) */}
@@ -1185,10 +1414,18 @@ export function ActivationFlow({
           role="dialog"
           aria-modal="true"
           aria-label="Member setup"
-          className="fixed inset-0 z-[100] bg-ivory text-ink flex flex-col w-full h-[100dvh] overflow-y-auto px-4 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] antialiased"
+          className={`fixed inset-0 z-[100] bg-ivory text-ink flex flex-col w-full h-[100dvh] overflow-y-auto px-4 sm:px-6 antialiased ${
+            step === "final_commitment" && exitView === "none"
+              ? "pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.65rem,env(safe-area-inset-bottom))]"
+              : "pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+          }`}
         >
           {/* Top Bar */}
-          <div className="w-full max-w-4xl mx-auto flex items-center justify-between pb-3.5 border-b border-border-warm shrink-0">
+          <div
+            className={`w-full max-w-4xl mx-auto flex items-center justify-between border-b border-border-warm shrink-0 ${
+              step === "final_commitment" && exitView === "none" ? "pb-2" : "pb-3.5"
+            }`}
+          >
             {exitView === "exit_prompt" || step === "bank_verifying" ? (
               <div className="w-16" aria-hidden="true" />
             ) : (
@@ -1213,7 +1450,9 @@ export function ActivationFlow({
           {/* Body */}
           <div
             className={`flex-1 flex flex-col mx-auto w-full ${
-              step === "final_commitment" ? "justify-start max-w-md py-4 sm:py-6" : "justify-start max-w-md py-6"
+              step === "final_commitment" && exitView === "none"
+                ? "justify-center max-w-md py-[clamp(0.45rem,1.4dvh,1.1rem)]"
+                : "justify-start max-w-md py-6"
             }`}
           >
             {/* EXIT PROMPT */}
@@ -1234,6 +1473,7 @@ export function ActivationFlow({
                       trackFlow("clicked_exit_prompt_help", "engagement", {
                         extra: { from_step: stepRef.current },
                       });
+                      exitViewRef.current = "inquiry";
                       setExitView("inquiry");
                     }}
                     className="btn-gold btn-lg w-full"
@@ -1249,6 +1489,7 @@ export function ActivationFlow({
                         direction: "forward",
                         extra: { resuming_step: stepRef.current },
                       });
+                      exitViewRef.current = "none";
                       setExitView("none");
                     }}
                     className="btn-secondary w-full"
@@ -1377,16 +1618,20 @@ export function ActivationFlow({
                         <div className="space-y-2">
                           <button
                             type="button"
-                            onClick={() =>
-                              setBankPickerOpen((v) => {
-                                if (!v) {
-                                  trackFlow("opened_bank_picker", "button_click", {
-                                    stepName: "bank_entry",
-                                  });
-                                }
-                                return !v;
-                              })
-                            }
+                            onClick={() => {
+                              const nextOpen = !bankPickerOpenRef.current;
+                              bankPickerOpenRef.current = nextOpen;
+                              setBankPickerOpen(nextOpen);
+                              if (nextOpen) {
+                                // #5: Push gesture-backed cushion synchronously before opening bank picker
+                                ladderRef.current?.pushStep("bank_picker");
+                                trackFlow("opened_bank_picker", "button_click", {
+                                  stepName: "bank_entry",
+                                });
+                              } else if (ladderRef.current && ladderRef.current.getDepth() > 1) {
+                                void ladderRef.current.popSilent(1);
+                              }
+                            }}
                             className="input-field flex items-center justify-between text-left font-semibold cursor-pointer"
                           >
                             <span className={selectedBankName ? "text-ink" : "text-ink-muted font-normal"}>
@@ -1446,7 +1691,11 @@ export function ActivationFlow({
                                         setSelectedBankName(b.name);
                                         setAccountName("");
                                         setBankError(null);
+                                        bankPickerOpenRef.current = false;
                                         setBankPickerOpen(false);
+                                        if (ladderRef.current && ladderRef.current.getDepth() > 1) {
+                                          void ladderRef.current.popSilent(1);
+                                        }
                                         setBankSearch("");
                                         trackFlow("selected_destination_bank", "form_choice", {
                                           stepName: "bank_entry",
@@ -1641,6 +1890,11 @@ export function ActivationFlow({
                             fromStep: "bank_confirm",
                             toStep: "bank_entry",
                           });
+                          // #14: Pop 1 ladder entry when stepping back via "Use a different account"
+                          if (ladderRef.current && ladderRef.current.getDepth() > 1) {
+                            void ladderRef.current.popSilent(1);
+                          }
+                          stepRef.current = "bank_entry";
                           setBankFieldsRevealed(true);
                           setNavDir("back");
                           setStep("bank_entry");
@@ -1813,6 +2067,11 @@ export function ActivationFlow({
                             fromStep: "notif_confirm",
                             toStep: "notif_input",
                           });
+                          // #14: Pop 1 ladder entry when stepping back via "Change Contact Line"
+                          if (ladderRef.current && ladderRef.current.getDepth() > 1) {
+                            void ladderRef.current.popSilent(1);
+                          }
+                          stepRef.current = "notif_input";
                           setNavDir("back");
                           setStep("notif_input");
                         }}
@@ -1912,30 +2171,33 @@ export function ActivationFlow({
                   </div>
                 )}
 
-                {/* STEP 4B: FINAL COMMITMENT — Audio gate + single-price surprise reduction + direct Korapay checkout */}
+                {/* STEP 4B: FINAL COMMITMENT — Zero-scroll fluid mobile layout + staggered top-to-bottom reveal */}
                 {step === "final_commitment" && (
-                  <div className="space-y-3.5 animate-step-in">
-                    <div className="space-y-1.5">
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-gold-soft text-gold-ink border border-border-gold">
+                  <div className="space-y-[clamp(0.5rem,1.4dvh,0.9rem)]">
+                    {/* Beat 1: Header + Verified Bank */}
+                    <div className={`space-y-1 ${shouldStaggerFinal ? "cap-final-beat-1" : "animate-step-in"}`}>
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-gold-soft text-gold-ink border border-border-gold">
                         Final Step
                       </span>
-                      <h1 className="font-display text-[26px] sm:text-3xl font-semibold text-emerald-deep leading-tight">
+                      <h1 className="font-display text-[clamp(1.38rem,5.4vw,1.85rem)] font-semibold text-emerald-deep leading-tight">
                         Take your seat, {firstName}
                       </h1>
                       {displayBankName && displayBankLast4 && (
-                        <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-deep max-w-full">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">
-                            {displayBankName} (•••• {displayBankLast4}) verified for Wednesdays
+                        <div className="flex items-start gap-1.5 text-xs font-semibold text-emerald-deep leading-snug">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>
+                            {displayBankName} (•••• {displayBankLast4}) · Ready for Wednesdays
                           </span>
                         </div>
                       )}
                     </div>
 
-                    {/* Audio explainer (controlled by Admin toggle — 98% listen lock) */}
+                    {/* Beat 2 (audio ON): Audio explainer (98% listen lock, zero text truncation) */}
                     {audioEnabled && (
                       <div
-                        className={`card-surface p-3.5 flex items-center gap-3 transition-colors ${
+                        className={`card-surface p-[clamp(0.75rem,1.6dvh,1rem)] flex items-center gap-3 transition-colors ${
+                          shouldStaggerFinal ? "cap-final-beat-2-audio" : ""
+                        } ${
                           audioQualified
                             ? "border-emerald-deep/40 bg-emerald-soft/25"
                             : !isPlaying
@@ -1947,29 +2209,29 @@ export function ActivationFlow({
                           type="button"
                           onClick={() => void handleToggleAudio()}
                           aria-label={isPlaying ? "Pause note" : "Play note"}
-                          className={`w-12 h-12 rounded-full bg-emerald-deep hover:bg-emerald-mid text-white flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-all ${
+                          className={`w-11 h-11 sm:w-12 sm:h-12 rounded-full bg-emerald-deep hover:bg-emerald-mid text-white flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-all ${
                             !isPlaying && !audioQualified ? "ring-4 ring-emerald-deep/20 animate-pulse" : ""
                           }`}
                         >
                           {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
                         </button>
-                        <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex-1 min-w-0 space-y-1">
                           <div
-                            className={`flex items-center gap-1.5 text-xs font-bold ${
+                            className={`flex items-start gap-1.5 text-xs font-bold leading-snug ${
                               audioQualified ? "text-emerald-deep" : "text-ink"
                             }`}
                           >
                             {audioQualified ? (
-                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-deep shrink-0" />
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-deep shrink-0 mt-0.5" />
                             ) : (
-                              <Volume2 className="w-3.5 h-3.5 text-emerald-deep shrink-0" />
+                              <Volume2 className="w-3.5 h-3.5 text-emerald-deep shrink-0 mt-0.5" />
                             )}
-                            <span className="truncate">
+                            <span>
                               {audioQualified
-                                ? "Note complete — you are ready to join"
+                                ? "Note complete — ready to join"
                                 : isPlaying
-                                  ? "Listening to your short note…"
-                                  : "Tap Play — short voice note for you"}
+                                  ? "Listening to your note…"
+                                  : "Listen to this short note"}
                             </span>
                           </div>
                           <input
@@ -2023,57 +2285,74 @@ export function ActivationFlow({
                       </div>
                     )}
 
-                    {/* Single-Price Surprise Reduction Anchor Card (zero benefits list, zero negativity) */}
-                    {hasAnchorDiscount ? (
-                      <div className="rounded-2xl bg-paper border-2 border-emerald-deep/75 p-4 space-y-3 shadow-sm">
-                        <div className="flex items-end justify-between gap-3 border-b border-sand pb-3">
-                          <div className="space-y-0.5 min-w-0">
-                            <span className="block text-[10.5px] font-bold uppercase tracking-[0.12em] text-ink-muted">
-                              Standard entry
+                    {/* Beat 3 (audio ON) / Beat 2 (audio OFF): Balanced Money Card (warm natural local phrasing) */}
+                    <div
+                      className={
+                        shouldStaggerFinal
+                          ? audioEnabled
+                            ? "cap-final-beat-3-audio"
+                            : "cap-final-beat-2-noaudio"
+                          : ""
+                      }
+                    >
+                      {hasAnchorDiscount ? (
+                        <div className="rounded-2xl bg-paper border-2 border-emerald-deep/75 p-[clamp(0.75rem,1.6dvh,1rem)] space-y-2.5 shadow-sm">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10.5px] font-bold uppercase tracking-[0.12em] text-ink-muted">
+                              Today&apos;s Special Entry
                             </span>
-                            <span className="text-lg sm:text-xl line-through text-ink-muted font-semibold decoration-ink-muted/70 decoration-2 num">
-                              {formatNgn(anchorPriceNgn)}
-                            </span>
-                          </div>
-                          <div className="text-right shrink-0 space-y-1">
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-gold-soft text-gold-ink border border-border-gold num">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-bold uppercase tracking-wider bg-gold-soft text-gold-ink border border-border-gold num shrink-0">
                               Save {formatNgn(savingsNgn)}
                             </span>
-                            <div className="font-display text-[34px] sm:text-4xl font-bold text-emerald-deep tracking-tight leading-none num">
-                              {formatNgn(entryPriceNgn)}
-                            </div>
-                            <span className="block text-[11px] font-semibold text-ink-muted">One-time only</span>
                           </div>
-                        </div>
 
-                        <p className="text-[14px] font-semibold text-ink leading-snug break-words">
-                          You qualified for a surprise reduction — your one-time seat today is only{" "}
-                          <strong className="text-emerald-deep num">{formatNgn(entryPriceNgn)}</strong>.
-                        </p>
+                          <div className="flex items-baseline flex-wrap gap-x-2.5 gap-y-0.5 border-b border-sand pb-2.5">
+                            <span className="font-display text-[clamp(1.85rem,6.5vw,2.35rem)] font-bold text-emerald-deep tracking-tight leading-none num">
+                              {formatNgn(entryPriceNgn)}
+                            </span>
+                            <span className="text-base sm:text-lg line-through text-ink-muted font-semibold decoration-ink-muted/70 decoration-2 num">
+                              {formatNgn(anchorPriceNgn)}
+                            </span>
+                            <span className="text-xs font-semibold text-ink-muted">one-time</span>
+                          </div>
 
-                        <p className="rounded-xl bg-parchment/80 border border-border-warm px-3.5 py-2.5 text-xs text-ink-body leading-relaxed break-words">
-                          <strong className="text-ink">Held for your profile right now:</strong> Complete your seat on
-                          this screen to keep your{" "}
-                          <strong className="text-emerald-deep num">{formatNgn(entryPriceNgn)}</strong> rate before it
-                          returns to <span className="num font-semibold">{formatNgn(anchorPriceNgn)}</span>.
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="rounded-2xl bg-paper border border-border-warm p-4 flex items-center justify-between gap-3">
-                        <div className="space-y-0.5">
-                          <span className="block text-sm font-semibold text-ink">One-Time Entry</span>
-                          <span className="block text-xs text-ink-muted">Single payment · Instant seat</span>
+                          <p className="text-[13.5px] font-semibold text-ink leading-snug break-words">
+                            Instead of <span className="num">{formatNgn(anchorPriceNgn)}</span>, your seat today is only{" "}
+                            <strong className="text-emerald-deep num">{formatNgn(entryPriceNgn)}</strong> — paid once,
+                            yours permanently.
+                          </p>
+
+                          <p className="rounded-xl bg-parchment/80 border border-border-warm px-3 py-2 text-xs text-ink-body leading-snug break-words">
+                            <strong className="text-ink">Kept open for you right now:</strong> Finish on this page to
+                            lock in <strong className="text-emerald-deep num">{formatNgn(entryPriceNgn)}</strong> while
+                            it is still open.
+                          </p>
                         </div>
-                        <span className="font-display text-3xl font-bold text-emerald-deep num shrink-0">
-                          {formatNgn(entryPriceNgn)}
-                        </span>
-                      </div>
-                    )}
+                      ) : (
+                        <div className="rounded-2xl bg-paper border border-border-warm p-[clamp(0.75rem,1.6dvh,1rem)] flex items-center justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <span className="block text-sm font-semibold text-ink">One-Time Entry</span>
+                            <span className="block text-xs text-ink-muted">Paid once · Yours permanently</span>
+                          </div>
+                          <span className="font-display text-[clamp(1.85rem,6.5vw,2.35rem)] font-bold text-emerald-deep num shrink-0">
+                            {formatNgn(entryPriceNgn)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
 
                     {checkoutError && <AlertBanner tone="error">{checkoutError}</AlertBanner>}
 
-                    {/* Direct payment CTA gate — unlocks once audio >= 98% (or after brief reading pause when audio is OFF) */}
-                    <div className="space-y-2 pt-0.5">
+                    {/* Beat 4 (audio ON) / Beat 3 (audio OFF): Direct payment CTA gate */}
+                    <div
+                      className={`space-y-2 ${
+                        shouldStaggerFinal
+                          ? audioEnabled
+                            ? "cap-final-beat-4-audio"
+                            : "cap-final-beat-3-noaudio"
+                          : ""
+                      }`}
+                    >
                       {audioEnabled && !audioQualified ? (
                         <button
                           type="button"
@@ -2085,7 +2364,7 @@ export function ActivationFlow({
                               void handleToggleAudio();
                             }
                           }}
-                          className={`w-full min-h-[54px] rounded-2xl border px-4 py-3 text-sm font-semibold flex items-center justify-center gap-2 text-center whitespace-normal leading-snug transition-colors ${
+                          className={`w-full min-h-[50px] rounded-2xl border px-4 py-2.5 text-[13.5px] font-semibold flex items-center justify-center gap-2 text-center whitespace-normal leading-snug transition-colors ${
                             isPlaying
                               ? "bg-emerald-soft/45 border-border-emerald text-emerald-deep cursor-default"
                               : "bg-parchment border-border-warm text-ink-body hover:border-emerald-deep/40 cursor-pointer"
@@ -2095,11 +2374,9 @@ export function ActivationFlow({
                           <span>
                             {isPlaying
                               ? `Listening to your note… (${audioRemainingSec}s left)`
-                              : "Tap here or Play above to hear your short note"}
+                              : "Tap Play above to listen first"}
                           </span>
                         </button>
-                      ) : !audioEnabled && !finalCtaReady ? (
-                        <div className="h-[54px] w-full" aria-hidden="true" />
                       ) : (
                         <>
                           <button
@@ -2127,7 +2404,7 @@ export function ActivationFlow({
                               );
                               void handleStartEntryPayment();
                             }}
-                            className="btn-primary btn-lg w-full whitespace-normal leading-snug text-center animate-step-in"
+                            className="btn-primary btn-lg w-full whitespace-normal leading-snug text-center"
                           >
                             {checkoutBusy ? (
                               <>
@@ -2155,10 +2432,11 @@ export function ActivationFlow({
                                   extra: { reference: lastPaymentRef },
                                 });
                                 void flushTelemetry(true);
-                                onClose();
-                                navigate(`/payment/verify?reference=${encodeURIComponent(lastPaymentRef)}`);
+                                void exitAndNavigate(
+                                  `/payment/verify?reference=${encodeURIComponent(lastPaymentRef)}`,
+                                );
                               }}
-                              className="w-full py-1.5 text-center text-xs font-semibold text-emerald-deep underline underline-offset-2 cursor-pointer"
+                              className="w-full py-1 text-center text-xs font-semibold text-emerald-deep underline underline-offset-2 cursor-pointer"
                             >
                               Already completed your transfer? Verify my payment
                             </button>
@@ -2173,7 +2451,11 @@ export function ActivationFlow({
           </div>
 
           {/* Footer */}
-          <div className="pt-3 border-t border-border-warm flex items-center justify-center gap-2 text-ink-muted text-xs shrink-0">
+          <div
+            className={`border-t border-border-warm flex items-center justify-center gap-2 text-ink-muted text-xs shrink-0 ${
+              step === "final_commitment" && exitView === "none" ? "pt-2" : "pt-3"
+            }`}
+          >
             <Lock className="w-3.5 h-3.5" />
             <span>Protected bank verification · Powered by Korapay</span>
           </div>
@@ -2196,7 +2478,7 @@ export function ActivationFlow({
                         scroll_milestones_count: readerScrollMilestonesRef.current.size,
                       },
                     });
-                    setShowExplainerReader(false);
+                    closeLongReader({ popCushion: true });
                   }}
                   aria-label="Close reader"
                   className="w-9 h-9 rounded-full bg-parchment flex items-center justify-center text-ink cursor-pointer"
@@ -2271,8 +2553,8 @@ export function ActivationFlow({
                           direction: "forward",
                           extra: { scroll_milestones_count: readerScrollMilestonesRef.current.size },
                         });
-                        setShowExplainerReader(false);
-                        goForward("final_commitment");
+                        closeLongReader();
+                        goForward("final_commitment", { skipPush: true });
                       }}
                       className="btn-primary btn-lg w-full"
                     >
@@ -2311,8 +2593,12 @@ export function ActivationFlow({
       <ExitIntentInquiry
         open={exitView === "inquiry"}
         source="activation_flow"
-        onResume={() => setExitView("none")}
-        onSkip={() => forceExitToDashboard("inquiry_skip")}
+        registerBackHandler={registerInquiryBackHandler}
+        onResume={() => {
+          exitViewRef.current = "none";
+          setExitView("none");
+        }}
+        onSkip={() => void forceExitToDashboard("inquiry_skip")}
       />
     </>
   );

@@ -16,6 +16,7 @@ import {
 import { formatNigerianPhone } from "../../shared/phone";
 import { useAuth } from "../context/AuthContext";
 import { triggerHaptic } from "../lib/haptics";
+import { unwindAllActiveLadders, useOverlayBackGuard } from "../lib/historyGuard";
 import { SealMark } from "../components/SealMark";
 
 export type ConfigSection = "rules" | "tiers" | "rewards" | "meta";
@@ -117,6 +118,16 @@ export function AdminLayout({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  const [prevPathname, setPrevPathname] = useState(location.pathname);
+
+  if (prevPathname !== location.pathname) {
+    setPrevPathname(location.pathname);
+    setDrawerOpen(false);
+  }
+
+  useOverlayBackGuard(drawerOpen, () => setDrawerOpen(false), {
+    id: "admin-drawer",
+  });
 
   const activeRoute = activeRouteProp ?? resolveActiveRoute(location.pathname);
   const mobileTitle = pageTitle ?? resolveDefaultTitle(location.pathname, activeRoute);
@@ -141,11 +152,32 @@ export function AdminLayout({
     };
   }, [drawerOpen]);
 
+  const handleGuardedNav = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
+    if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+    const href = anchor.getAttribute("href");
+    if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+    if (href === `${location.pathname}${location.search}`) {
+      setDrawerOpen(false);
+      return;
+    }
+    e.preventDefault();
+    setDrawerOpen(false);
+    void unwindAllActiveLadders().then(() => {
+      navigate(href);
+    });
+  };
+
   const handleLogout = async () => {
     triggerHaptic("medium");
     setDrawerOpen(false);
+    await unwindAllActiveLadders();
     await logout();
-    navigate("/");
+    navigate("/", { replace: true });
   };
 
   const sectionItems: Array<{ id: ConfigSection; label: string; icon: typeof SlidersHorizontal }> = [
@@ -282,7 +314,10 @@ export function AdminLayout({
   return (
     <div className="min-h-screen bg-ivory text-ink flex overflow-x-clip">
       {/* Desktop Fixed Side Panel */}
-      <aside className="hidden lg:block lg:fixed lg:inset-y-0 lg:left-0 lg:w-[268px] z-30 shadow-xl">
+      <aside
+        onClickCapture={handleGuardedNav}
+        className="hidden lg:block lg:fixed lg:inset-y-0 lg:left-0 lg:w-[268px] z-30 shadow-xl"
+      >
         {SidebarContent}
       </aside>
 
@@ -298,6 +333,7 @@ export function AdminLayout({
           <aside
             className="w-[288px] max-w-[86vw] h-full shadow-2xl animate-step-in"
             onClick={(e) => e.stopPropagation()}
+            onClickCapture={handleGuardedNav}
           >
             {SidebarContent}
           </aside>
@@ -307,7 +343,10 @@ export function AdminLayout({
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0 lg:pl-[268px]">
         {/* Mobile Compact Top Header */}
-        <header className="lg:hidden sticky top-0 z-30 bg-ivory/95 backdrop-blur border-b border-border-warm min-h-[62px] px-3 sm:px-4 py-2 flex items-center justify-between gap-2.5">
+        <header
+          onClickCapture={handleGuardedNav}
+          className="lg:hidden sticky top-0 z-30 bg-ivory/95 backdrop-blur border-b border-border-warm min-h-[62px] px-3 sm:px-4 py-2 flex items-center justify-between gap-2.5"
+        >
           {backTo ? (
             <Link
               to={backTo}
@@ -372,6 +411,7 @@ export function AdminLayout({
       >
         <nav
           aria-label="Admin bottom navigation"
+          onClickCapture={handleGuardedNav}
           className="pointer-events-auto w-full max-w-[440px] rounded-[24px] bg-paper/95 backdrop-blur border border-border-warm px-1.5 py-1.5"
           style={{ boxShadow: "0 12px 32px -10px rgba(14, 75, 58, 0.24)" }}
         >

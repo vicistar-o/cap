@@ -1,9 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CreditCard, ExternalLink, RefreshCw, ShieldCheck } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { TIERS, formatNgn, type TierId } from "../../shared/tiers";
 import type { InlineCheckoutPayload } from "../../shared/types";
 import { useSystemConfig } from "../context/ConfigContext";
+import {
+  createFlowHistoryLadder,
+  isKorapayOverlayOpen,
+  registerCapturePopHandler,
+  type FlowHistoryLadder,
+} from "../lib/historyGuard";
 import { openKorapayInlineCheckout } from "../lib/korapayInline";
 import { trackMetaInitiateCheckout } from "../lib/metaPixel";
 import { flushTelemetry, trackTelemetryEvent } from "../lib/telemetry";
@@ -34,6 +40,65 @@ export function CheckoutPanel({
   const tierName = config?.tiers[payment.targetTier].name ?? TIERS[payment.targetTier].name;
   const [openingModal, setOpeningModal] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const openingModalRef = useRef(openingModal);
+  const korapayLadderRef = useRef<FlowHistoryLadder | null>(null);
+
+  useEffect(() => {
+    openingModalRef.current = openingModal;
+  }, [openingModal]);
+
+  // #4: Reset openingModal on bfcache restore if Korapay overlay is not mounted
+  useEffect(() => {
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted && !isKorapayOverlayOpen()) {
+        openingModalRef.current = false;
+        setOpeningModal(false);
+        const ladder = korapayLadderRef.current;
+        if (ladder) {
+          korapayLadderRef.current = null;
+          void ladder.unwindToBase();
+        }
+      }
+    };
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, []);
+
+  useEffect(() => {
+    if (!openingModal) return;
+    const openedAtPath = window.location.pathname;
+    let ladder = korapayLadderRef.current;
+    if (!ladder) {
+      ladder = createFlowHistoryLadder("capCheckoutKorapay");
+      ladder.seed(1);
+      korapayLadderRef.current = ladder;
+    }
+
+    const unregister = registerCapturePopHandler(() => {
+      if (openingModalRef.current || isKorapayOverlayOpen()) {
+        trackTelemetryEvent("hardware_back_blocked_korapay", "navigation", {
+          stepName: "checkout",
+          direction: "back",
+          metadata: { reference: payment.reference },
+        });
+        ladder.rearmCurrent("korapay_active");
+        return true;
+      }
+      return false;
+    }, 120);
+
+    return () => {
+      unregister();
+      if (korapayLadderRef.current === ladder) {
+        korapayLadderRef.current = null;
+        if (window.location.pathname === openedAtPath && ladder.getDepth() > 0) {
+          void ladder.unwindToBase();
+        } else {
+          ladder.destroy();
+        }
+      }
+    };
+  }, [openingModal, payment.reference]);
 
   useEffect(() => {
     trackTelemetryEvent("viewed_checkout_panel", "payment", {
@@ -51,6 +116,13 @@ export function CheckoutPanel({
   const handleOpenInline = async () => {
     if (!payment.inlineCheckout) return;
     setModalError(null);
+    // #5: Seed gesture-backed history guard synchronously inside click handler before any await
+    if (!korapayLadderRef.current) {
+      const ladder = createFlowHistoryLadder("capCheckoutKorapay");
+      ladder.seed(1);
+      korapayLadderRef.current = ladder;
+    }
+    openingModalRef.current = true;
     setOpeningModal(true);
     trackMetaInitiateCheckout({
       reference: payment.reference,
@@ -81,7 +153,13 @@ export function CheckoutPanel({
               payment_status: "inline_success",
             },
           });
-          navigate(`/payment/verify?reference=${encodeURIComponent(ref)}`);
+          openingModalRef.current = false;
+          setOpeningModal(false);
+          const ladder = korapayLadderRef.current;
+          korapayLadderRef.current = null;
+          void (ladder ? ladder.unwindToBase() : Promise.resolve()).then(() => {
+            navigate(`/payment/verify?reference=${encodeURIComponent(ref)}`);
+          });
         },
         onFailed: (msg) => {
           trackTelemetryEvent("korapay_inline_failed", "payment", {
@@ -95,6 +173,7 @@ export function CheckoutPanel({
               error_message: (msg || "").slice(0, 140),
             },
           });
+          setOpeningModal(false);
           setModalError(msg || "Payment was not completed. Please try again.");
         },
         onClose: () => {
@@ -119,9 +198,8 @@ export function CheckoutPanel({
           error_message: msg.slice(0, 140),
         },
       });
-      setModalError(msg);
-    } finally {
       setOpeningModal(false);
+      setModalError(msg);
     }
   };
 

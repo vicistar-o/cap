@@ -14,6 +14,11 @@ import { SealMark } from "../components/SealMark";
 import { AlertBanner } from "../components/ui/AlertBanner";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, apiFetch } from "../lib/api";
+import {
+  createFlowHistoryLadder,
+  registerCapturePopHandler,
+  type FlowHistoryLadder,
+} from "../lib/historyGuard";
 import { triggerHaptic } from "../lib/haptics";
 import { getMetaAttributionPayload } from "../lib/metaAttribution";
 import {
@@ -106,8 +111,9 @@ export function JoinPage() {
   const cardRef = useRef<HTMLDivElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
-  const guardActiveRef = useRef(false);
-  const programmaticBackRef = useRef(false);
+  const ladderRef = useRef<FlowHistoryLadder | null>(null);
+  const exitingRef = useRef(false);
+  const mountedRef = useRef(true);
   const leadTrackedRef = useRef(false);
   const submitPhaseRef = useRef<"idle" | "creating" | "ready">("idle");
   const stageTimerRef = useRef<number | null>(null);
@@ -115,6 +121,12 @@ export function JoinPage() {
   const navTimerRef = useRef<number | null>(null);
   const stepIndex = STEPS.indexOf(step);
   const liveStepIdxRef = useRef(stepIndex);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     liveStepIdxRef.current = stepIndex;
   }, [stepIndex]);
@@ -172,56 +184,79 @@ export function JoinPage() {
     }
   }, [step]);
 
-  // Android hardware Back button steps back one step instead of closing /join
+  // Android hardware Back button steps back one step using a gesture-backed history ladder
   useEffect(() => {
-    if (stepIndex > 0 && !guardActiveRef.current) {
-      try {
-        window.history.pushState({ capSignupGuard: true }, "");
-        guardActiveRef.current = true;
-      } catch {
-        // Ignore restricted WebViews
-      }
-    }
-  }, [stepIndex]);
+    const ladder = createFlowHistoryLadder("capSignupGuard");
+    ladderRef.current = ladder;
 
-  useEffect(() => {
-    const onPopState = () => {
-      if (submitPhaseRef.current !== "idle") {
-        try {
-          window.history.pushState({ capSignupGuard: true }, "");
-          guardActiveRef.current = true;
-        } catch {
-          // Ignore restricted WebViews
-        }
-        return;
-      }
-      if (programmaticBackRef.current) {
-        programmaticBackRef.current = false;
-        guardActiveRef.current = false;
-        return;
-      }
+    const unregister = registerCapturePopHandler(() => {
       const idx = liveStepIdxRef.current;
+      if (submitPhaseRef.current !== "idle") {
+        ladder.rearmCurrent(STEPS[idx]);
+        return true;
+      }
       if (idx > 0) {
         const prevIdx = idx - 1;
+        liveStepIdxRef.current = prevIdx;
         triggerHaptic("light");
+        setError(null);
         setStep(STEPS[prevIdx]);
-        if (prevIdx > 0) {
-          try {
-            window.history.pushState({ capSignupGuard: true }, "");
-            guardActiveRef.current = true;
-          } catch {
-            guardActiveRef.current = false;
-          }
-        } else {
-          guardActiveRef.current = false;
-        }
-      } else {
-        guardActiveRef.current = false;
+        return true;
+      }
+      return false;
+    }, 80);
+
+    return () => {
+      unregister();
+      ladder.destroy();
+      if (ladderRef.current === ladder) {
+        ladderRef.current = null;
       }
     };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  const advanceToStep = useCallback((nextStep: SignUpStep) => {
+    const nextIdx = STEPS.indexOf(nextStep);
+    if (nextIdx > liveStepIdxRef.current) {
+      ladderRef.current?.pushStep(nextStep);
+    }
+    liveStepIdxRef.current = nextIdx;
+    setStep(nextStep);
+  }, []);
+
+  const jumpToStep = useCallback((targetStep: SignUpStep) => {
+    const targetIdx = STEPS.indexOf(targetStep);
+    const currentIdx = liveStepIdxRef.current;
+    if (targetIdx < currentIdx) {
+      void ladderRef.current?.popSilent(currentIdx - targetIdx);
+    } else if (targetIdx > currentIdx) {
+      ladderRef.current?.pushStep(targetStep);
+    }
+    liveStepIdxRef.current = targetIdx;
+    setStep(targetStep);
+  }, []);
+
+  const handleExitNavigate = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>, to: string) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+        return;
+      }
+      e.preventDefault();
+      if (exitingRef.current) return;
+      exitingRef.current = true;
+      void (async () => {
+        try {
+          await ladderRef.current?.unwindToBase();
+          if (mountedRef.current) {
+            navigate(to);
+          }
+        } finally {
+          exitingRef.current = false;
+        }
+      })();
+    },
+    [navigate],
+  );
 
   // Derive active referral code/visibility from URL unless user explicitly edited/cleared the input
   const effectiveReferralCode = userEditedRef ? referralCode : urlRef || referralCode;
@@ -276,14 +311,11 @@ export function JoinPage() {
   const handleBack = () => {
     triggerHaptic("light");
     setError(null);
-    const prevIdx = stepIndex - 1;
+    const prevIdx = liveStepIdxRef.current - 1;
     if (prevIdx >= 0) {
+      liveStepIdxRef.current = prevIdx;
       setStep(STEPS[prevIdx]);
-      if (prevIdx === 0 && guardActiveRef.current) {
-        programmaticBackRef.current = true;
-        guardActiveRef.current = false;
-        window.history.back();
-      }
+      void ladderRef.current?.popSilent(1);
     }
   };
 
@@ -294,7 +326,7 @@ export function JoinPage() {
     }
     triggerHaptic("medium");
     setError(null);
-    setStep("birthYear");
+    advanceToStep("birthYear");
   };
 
   const handlePhoneContinue = () => {
@@ -305,7 +337,7 @@ export function JoinPage() {
     }
     triggerHaptic("medium");
     setError(null);
-    setStep("password");
+    advanceToStep("password");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -320,6 +352,12 @@ export function JoinPage() {
 
     clearSubmitTimers();
     submittingRef.current = true;
+    submitPhaseRef.current = "creating";
+    let pushedSubmittingCushion = false;
+    if (ladderRef.current) {
+      ladderRef.current.pushStep("submitting");
+      pushedSubmittingCushion = true;
+    }
     setBusy(true);
     setSubmitPhase("creating");
     setSubmitStage(1);
@@ -352,19 +390,28 @@ export function JoinPage() {
           stageTimerRef.current = null;
         }
         setSubmitStage(3);
+        submitPhaseRef.current = "ready";
         setSubmitPhase("ready");
         triggerHaptic("success");
         clearStoredReferralCode();
         setMetaAdvancedMatching(res.member);
         trackMetaCompleteRegistration(res.member.id, res.member);
         navTimerRef.current = window.setTimeout(() => {
-          setMember(res.member);
-          navigate("/dashboard", { replace: true });
+          void (async () => {
+            await ladderRef.current?.unwindToBase();
+            if (!mountedRef.current) return;
+            setMember(res.member);
+            navigate("/dashboard", { replace: true });
+          })();
         }, 420);
       }, remainingFloor);
     } catch (err) {
       clearSubmitTimers();
       submittingRef.current = false;
+      submitPhaseRef.current = "idle";
+      if (pushedSubmittingCushion && ladderRef.current && ladderRef.current.getDepth() > liveStepIdxRef.current) {
+        void ladderRef.current.popSilent(1);
+      }
       triggerHaptic("error");
       setError(err instanceof ApiError ? err.message : "Could not create your account. Please try again.");
       setSubmitPhase("idle");
@@ -579,7 +626,7 @@ export function JoinPage() {
                 type="button"
                 onClick={() => {
                   triggerHaptic("light");
-                  setStep("name");
+                  jumpToStep("name");
                 }}
                 className="font-semibold text-emerald-deep underline underline-offset-2 cursor-pointer"
               >
@@ -612,7 +659,7 @@ export function JoinPage() {
                     leadTrackedRef.current = true;
                     trackMetaLead();
                   }
-                  setStep("name");
+                  advanceToStep("name");
                 }}
               />
             </div>
@@ -692,7 +739,7 @@ export function JoinPage() {
                     if (n >= 1920 && n <= maxYear) scrollToActionButton();
                   }
                 }}
-                onContinue={() => setStep("birthMonth")}
+                onContinue={() => advanceToStep("birthMonth")}
                 onBack={handleBack}
               />
             </div>
@@ -708,7 +755,7 @@ export function JoinPage() {
                   setBirthMonth(m);
                   scrollToActionButton();
                 }}
-                onContinue={() => setStep("state")}
+                onContinue={() => advanceToStep("state")}
                 onBack={handleBack}
               />
             </div>
@@ -723,7 +770,7 @@ export function JoinPage() {
                   setStateOfResidence(st);
                   scrollToActionButton();
                 }}
-                onContinue={() => setStep("phone")}
+                onContinue={() => advanceToStep("phone")}
                 onBack={handleBack}
               />
             </div>
@@ -921,16 +968,28 @@ export function JoinPage() {
         <div className="mt-4 space-y-2 text-center">
           <p className="text-sm text-ink-muted">
             Already have an account?{" "}
-            <Link to="/login" className="font-semibold text-emerald-deep underline underline-offset-4">
+            <Link
+              to="/login"
+              onClick={(e) => handleExitNavigate(e, "/login")}
+              className="font-semibold text-emerald-deep underline underline-offset-4"
+            >
               Sign in
             </Link>
           </p>
           <p className="text-xs text-ink-muted">
-            <Link to="/privacy" className="hover:text-emerald-deep underline underline-offset-2">
+            <Link
+              to="/privacy"
+              onClick={(e) => handleExitNavigate(e, "/privacy")}
+              className="hover:text-emerald-deep underline underline-offset-2"
+            >
               Privacy Policy
             </Link>
             {" · "}
-            <Link to="/terms" className="hover:text-emerald-deep underline underline-offset-2">
+            <Link
+              to="/terms"
+              onClick={(e) => handleExitNavigate(e, "/terms")}
+              className="hover:text-emerald-deep underline underline-offset-2"
+            >
               Terms of Participation
             </Link>
           </p>

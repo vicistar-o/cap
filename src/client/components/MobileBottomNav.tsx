@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   BookOpen,
   CreditCard,
@@ -15,12 +15,35 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { triggerHaptic } from "../lib/haptics";
+import { unwindAllActiveLadders, useOverlayBackGuard } from "../lib/historyGuard";
 import { TierBadge } from "./SealMark";
 
 export function MobileBottomNav() {
   const { member, logout } = useAuth();
   const [moreOpen, setMoreOpen] = useState(false);
+  const location = useLocation();
+  const [prevPathname, setPrevPathname] = useState(location.pathname);
   const navigate = useNavigate();
+
+  if (prevPathname !== location.pathname) {
+    setPrevPathname(location.pathname);
+    setMoreOpen(false);
+  }
+
+  const isActiveMember = Boolean(member && member.status === "active");
+
+  useOverlayBackGuard(isActiveMember && moreOpen, () => setMoreOpen(false), {
+    id: "mobile-bottom-nav-more",
+  });
+
+  useEffect(() => {
+    if (!isActiveMember || !moreOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isActiveMember, moreOpen]);
 
   if (!member || member.status !== "active") return null;
 
@@ -31,11 +54,32 @@ export function MobileBottomNav() {
     { to: "/wallet", label: "Money", icon: Wallet },
   ];
 
+  const handleGuardedNav = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
+    if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+    const href = anchor.getAttribute("href");
+    if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+    if (href === `${location.pathname}${location.search}`) {
+      setMoreOpen(false);
+      return;
+    }
+    e.preventDefault();
+    setMoreOpen(false);
+    void unwindAllActiveLadders().then(() => {
+      navigate(href);
+    });
+  };
+
   const handleLogout = async () => {
     triggerHaptic("medium");
     setMoreOpen(false);
+    await unwindAllActiveLadders();
     await logout();
-    navigate("/");
+    navigate("/", { replace: true });
   };
 
   return (
@@ -46,6 +90,7 @@ export function MobileBottomNav() {
       >
         <nav
           aria-label="Member navigation"
+          onClickCapture={handleGuardedNav}
           className="pointer-events-auto w-full max-w-[430px] rounded-[24px] bg-paper/95 backdrop-blur border border-border-warm px-2 py-1.5"
           style={{ boxShadow: "0 12px 32px -10px rgba(14, 75, 58, 0.22)" }}
         >
@@ -108,6 +153,7 @@ export function MobileBottomNav() {
           <div
             className="w-full bg-paper rounded-t-3xl border-t border-border-warm p-5 pb-safe space-y-4 max-h-[85vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
+            onClickCapture={handleGuardedNav}
           >
             <div className="flex items-center justify-between border-b border-border-warm pb-3">
               <div className="min-w-0">

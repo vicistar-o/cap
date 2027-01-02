@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Activity, ChevronLeft, ChevronRight, RefreshCw, Users } from "lucide-react";
 import {
   ADMIN_BANK_FILTERS,
@@ -144,9 +144,28 @@ function detectActiveQuickFilter(filters: UserFiltersState): SummaryQuickFilter 
 }
 
 export function UsersPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const parsed = useMemo(() => parseFiltersFromSearchParams(searchParams), [searchParams]);
   const { filters, page, pageSize } = parsed;
+  const listFrom = `${location.pathname}${location.search}`;
+
+  const handleMemberLinkClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const anchor = target?.closest('a[href^="/operator/users/"]') as HTMLAnchorElement | null;
+      if (!anchor || anchor.target === "_blank") return;
+      const href = anchor.getAttribute("href");
+      if (!href) return;
+      e.preventDefault();
+      navigate(href, { state: { from: listFrom } });
+    },
+    [navigate, listFrom],
+  );
 
   const [searchDraft, setSearchDraft] = useState<{ base: string; value: string } | null>(null);
   const searchInput =
@@ -452,7 +471,10 @@ export function UsersPage() {
             />
           </div>
         ) : (
-          <div className={`space-y-3 transition-opacity ${refreshing ? "opacity-75" : "opacity-100"}`}>
+          <div
+            onClickCapture={handleMemberLinkClick}
+            className={`space-y-3 transition-opacity ${refreshing ? "opacity-75" : "opacity-100"}`}
+          >
             {error && (
               <div className="rounded-xl bg-crimson-soft border border-crimson-border px-4 py-3 text-sm text-crimson flex flex-wrap items-center justify-between gap-2">
                 <span>{error}</span>

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CheckCircle2, Loader2, Mic } from "lucide-react";
 import { ApiError, apiFetch } from "../../lib/api";
@@ -10,24 +10,35 @@ import { VoiceNoteRecorder } from "./VoiceNoteRecorder";
 export function ExitIntentInquiry({
   open,
   source = "activation_flow",
+  registerBackHandler,
   onResume,
   onSkip,
 }: {
   open: boolean;
   source?: string;
+  registerBackHandler?: (handler: (() => boolean) | null) => void;
   onResume: () => void;
   onSkip: () => void;
 }) {
   if (!open || typeof document === "undefined") return null;
-  return <ExitIntentInquiryModal source={source} onResume={onResume} onSkip={onSkip} />;
+  return (
+    <ExitIntentInquiryModal
+      source={source}
+      registerBackHandler={registerBackHandler}
+      onResume={onResume}
+      onSkip={onSkip}
+    />
+  );
 }
 
 function ExitIntentInquiryModal({
   source,
+  registerBackHandler,
   onResume,
   onSkip,
 }: {
   source: string;
+  registerBackHandler?: (handler: (() => boolean) | null) => void;
   onResume: () => void;
   onSkip: () => void;
 }) {
@@ -37,6 +48,52 @@ function ExitIntentInquiryModal({
   const [voiceNote, setVoiceNote] = useState<{ dataUrl: string; mime: string; durationSec: number } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const stageRef = useRef(stage);
+  const selectedModeRef = useRef(selectedMode);
+  const submittingRef = useRef(submitting);
+  const onResumeRef = useRef(onResume);
+
+  useEffect(() => {
+    stageRef.current = stage;
+    selectedModeRef.current = selectedMode;
+    submittingRef.current = submitting;
+    onResumeRef.current = onResume;
+  }, [stage, selectedMode, submitting, onResume]);
+
+  useEffect(() => {
+    if (!registerBackHandler) return;
+    const handleSubStepBack = () => {
+      // #17: Absorb Hardware Back while uploading a voice note / sending message
+      if (submittingRef.current) {
+        return true;
+      }
+      // #17: Once submitted, Hardware Back resumes setup cleanly instead of bouncing back to exit_prompt
+      if (stageRef.current === "inquiry_sent") {
+        trackTelemetryEvent("navigated_back_from_inquiry_sent", "navigation", {
+          direction: "forward",
+          metadata: { source },
+        });
+        onResumeRef.current();
+        return true;
+      }
+      if (
+        stageRef.current === "need_help" &&
+        (selectedModeRef.current === "voice" || selectedModeRef.current === "type")
+      ) {
+        trackTelemetryEvent("navigated_back_from_inquiry_mode", "navigation", {
+          direction: "back",
+          metadata: { source, from_mode: selectedModeRef.current },
+        });
+        setError(null);
+        setSelectedMode("none");
+        return true;
+      }
+      return false;
+    };
+    registerBackHandler(handleSubStepBack);
+    return () => registerBackHandler(null);
+  }, [registerBackHandler, source]);
 
   useEffect(() => {
     trackTelemetryEvent(

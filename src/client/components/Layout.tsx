@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { sanitizeReferralCode } from "../../shared/format";
 import { useAuth } from "../context/AuthContext";
+import { unwindAllActiveLadders, useOverlayBackGuard } from "../lib/historyGuard";
 import { getJoinHref, useStoredReferralCode } from "../lib/referral";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { SealMark, TierBadge } from "./SealMark";
@@ -33,12 +34,24 @@ export function Layout({ children }: { children: React.ReactNode }) {
     (location.pathname === "/dashboard" && Boolean(member) && !isActiveMember);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState<"community" | "account" | null>(null);
+  const [prevPathname, setPrevPathname] = useState(location.pathname);
   const navigate = useNavigate();
+
+  if (prevPathname !== location.pathname) {
+    setPrevPathname(location.pathname);
+    setMobileOpen(false);
+    setMenuOpen(null);
+  }
+
+  useOverlayBackGuard(!isAdminRoute && !isActiveMember && mobileOpen, () => setMobileOpen(false), {
+    id: "layout-mobile-menu",
+  });
 
   useEffect(() => {
     if (isAdminRoute) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (document.querySelector('[role="dialog"]')) return;
         setMobileOpen(false);
         setMenuOpen(null);
       }
@@ -64,16 +77,42 @@ export function Layout({ children }: { children: React.ReactNode }) {
     { to: "/wallet", label: "Money" },
   ];
 
+  const handleGuardedNav = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
+    if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
+    const href = anchor.getAttribute("href");
+    if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+    if (href === `${location.pathname}${location.search}`) {
+      setMobileOpen(false);
+      setMenuOpen(null);
+      return;
+    }
+    e.preventDefault();
+    setMobileOpen(false);
+    setMenuOpen(null);
+    void unwindAllActiveLadders().then(() => {
+      navigate(href);
+    });
+  };
+
   const handleLogout = async () => {
     setMenuOpen(null);
     setMobileOpen(false);
+    await unwindAllActiveLadders();
     await logout();
-    navigate("/");
+    navigate("/", { replace: true });
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-ivory text-ink">
-      <header className="no-print sticky top-0 z-40 bg-ivory/95 backdrop-blur border-b border-border-warm">
+      <header
+        onClickCapture={handleGuardedNav}
+        className="no-print sticky top-0 z-40 bg-ivory/95 backdrop-blur border-b border-border-warm"
+      >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-[72px] sm:h-20 flex items-center justify-between gap-3">
           {/* Logo (goes to /dashboard when signed in) — never squishes mobile hamburger */}
           <Link
@@ -314,7 +353,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <MobileBottomNav />
 
       {!isAuthPage && (
-        <footer className={`no-print bg-emerald-band text-[#E9E4D8] mt-12 border-t border-emerald-deep ${isActiveMember ? "mb-16 lg:mb-0" : ""}`}>
+        <footer
+          onClickCapture={handleGuardedNav}
+          className={`no-print bg-emerald-band text-[#E9E4D8] mt-12 border-t border-emerald-deep ${isActiveMember ? "mb-16 lg:mb-0" : ""}`}
+        >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-12 grid gap-8 md:grid-cols-3">
           <div className="space-y-3">
             <div className="flex items-center gap-3">

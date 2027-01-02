@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import {
   Activity,
   AlertTriangle,
@@ -544,8 +544,18 @@ function getCategoryBadgeClass(category: string): string {
   }
 }
 
+function resolveBackToUsers(state: unknown): string {
+  const from = (state as { from?: unknown } | null)?.from;
+  if (typeof from === "string" && /^\/operator\/users(?:\?.*)?$/.test(from)) {
+    return from;
+  }
+  return "/operator/users";
+}
+
 export function UserDetailPage() {
   const { memberId = "" } = useParams<{ memberId: string }>();
+  const location = useLocation();
+  const backTo = resolveBackToUsers(location.state);
   const { member: currentOperator } = useAuth();
 
   const [data, setData] = useState<UserDetailPayload | null>(null);
@@ -750,7 +760,7 @@ export function UserDetailPage() {
 
   if (loading) {
     return (
-      <AdminLayout backTo="/operator/users" backLabel="Back to members" activeRoute="users" pageTitle="Member Profile">
+      <AdminLayout backTo={backTo} backLabel="Back to members" activeRoute="users" pageTitle="Member Profile">
         <PageLoadingSkeleton message="Loading member profile..." />
       </AdminLayout>
     );
@@ -758,14 +768,14 @@ export function UserDetailPage() {
 
   if (loadError || !data) {
     return (
-      <AdminLayout backTo="/operator/users" backLabel="Back to members" activeRoute="users" pageTitle="Member Profile">
+      <AdminLayout backTo={backTo} backLabel="Back to members" activeRoute="users" pageTitle="Member Profile">
         <ErrorRetryState
           title="Could not load member"
           message={loadError || "This member record could not be found."}
           onRetry={() => void fetchDetail(false)}
         />
         <div className="text-center pb-8">
-          <Link to="/operator/users" className="btn-secondary btn-sm">
+          <Link to={backTo} className="btn-secondary btn-sm">
             <ArrowLeft className="w-4 h-4" /> Back to Members
           </Link>
         </div>
@@ -815,7 +825,7 @@ export function UserDetailPage() {
 
   return (
     <AdminLayout
-      backTo="/operator/users"
+      backTo={backTo}
       backLabel="Back to members"
       activeRoute="users"
       pageTitle={m.full_name}
@@ -1002,7 +1012,7 @@ export function UserDetailPage() {
         {/* Desktop breadcrumb + refresh */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link
-            to="/operator/users"
+            to={backTo}
             className="hidden lg:inline-flex items-center gap-2 text-sm font-semibold text-emerald-deep hover:underline min-h-[44px]"
           >
             <ArrowLeft className="w-4 h-4" /> Back to Members
@@ -1196,6 +1206,7 @@ export function UserDetailPage() {
                       <Link
                         key={`${match.member_id}-${match.account_number}`}
                         to={`/operator/users/${encodeURIComponent(match.member_id)}`}
+                        state={{ from: backTo }}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-paper border border-border-gold px-3 py-1.5 text-xs font-semibold text-ink hover:bg-gold-soft"
                       >
                         <span>{match.full_name}</span>
@@ -2074,6 +2085,7 @@ export function UserDetailPage() {
               {data.upline ? (
                 <Link
                   to={`/operator/users/${encodeURIComponent(data.upline.id)}`}
+                  state={{ from: backTo }}
                   className="rounded-xl bg-ivory border border-border-warm hover:border-emerald-deep p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-colors"
                 >
                   <div className="space-y-1 min-w-0">
@@ -2103,11 +2115,11 @@ export function UserDetailPage() {
                   {data.referrals.selfReferralFlags.map((flag) => (
                     <div key={flag.id} className="rounded-xl bg-paper border border-crimson-border p-3.5 text-sm space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5 font-semibold text-crimson">
-                        <Link to={`/operator/users/${encodeURIComponent(flag.referrer_id)}`} className="underline">
+                        <Link to={`/operator/users/${encodeURIComponent(flag.referrer_id)}`} state={{ from: backTo }} className="underline">
                           {flag.referrer_name}
                         </Link>
                         <span>→</span>
-                        <Link to={`/operator/users/${encodeURIComponent(flag.referred_id)}`} className="underline">
+                        <Link to={`/operator/users/${encodeURIComponent(flag.referred_id)}`} state={{ from: backTo }} className="underline">
                           {flag.referred_name}
                         </Link>
                       </div>
@@ -2135,6 +2147,7 @@ export function UserDetailPage() {
                     <Link
                       key={r.id}
                       to={`/operator/users/${encodeURIComponent(r.referred_id)}`}
+                      state={{ from: backTo }}
                       className="block rounded-xl bg-ivory border border-border-warm hover:border-emerald-deep p-3.5 transition-colors"
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -2179,6 +2192,7 @@ export function UserDetailPage() {
                       <div className="min-w-0">
                         <Link
                           to={`/operator/users/${encodeURIComponent(r.id)}`}
+                          state={{ from: backTo }}
                           className="font-semibold text-emerald-deep hover:underline"
                         >
                           {r.full_name}
@@ -2189,6 +2203,7 @@ export function UserDetailPage() {
                         Via{" "}
                         <Link
                           to={`/operator/users/${encodeURIComponent(r.upline_id)}`}
+                          state={{ from: backTo }}
                           className="font-semibold text-ink hover:underline"
                         >
                           {r.upline_name}

@@ -59,7 +59,8 @@ function StatusActionDialogBody({
       }
       confirmLabel={isSuspending ? "Pause Account" : "Restore Account"}
       tone={isSuspending ? "danger" : "emerald"}
-      busy={busy || isSelf}
+      busy={busy}
+      confirmDisabled={isSelf}
       onConfirm={() => onConfirm(targetStatus, note.trim())}
       onCancel={onCancel}
     >
@@ -134,7 +135,8 @@ function RoleActionDialogBody({
       }
       confirmLabel={isPromoting ? "Make Operator" : "Set as Member"}
       tone={isPromoting ? "gold" : "danger"}
-      busy={busy || (isSelf && !isPromoting)}
+      busy={busy}
+      confirmDisabled={isSelf && !isPromoting}
       onConfirm={() => onConfirm(targetRole, note.trim())}
       onCancel={onCancel}
     >

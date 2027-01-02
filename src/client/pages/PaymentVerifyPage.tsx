@@ -5,6 +5,7 @@ import { TIERS, formatNgn, type TierId } from "../../shared/tiers";
 import { useAuth } from "../context/AuthContext";
 import { useSystemConfig } from "../context/ConfigContext";
 import { apiFetch } from "../lib/api";
+import { clearPendingPaymentRef } from "../lib/historyGuard";
 import { trackMetaPurchase } from "../lib/metaPixel";
 import { trackTelemetryEvent } from "../lib/telemetry";
 
@@ -62,6 +63,7 @@ export function PaymentVerifyPage() {
         },
       });
       if (res.status === "success") {
+        clearPendingPaymentRef(member?.id);
         trackMetaPurchase({
           reference,
           memberId: member?.id,
@@ -189,6 +191,7 @@ export function PaymentVerifyPage() {
             <div className="flex flex-col sm:flex-row justify-center gap-3 pt-1">
               <Link
                 to="/dashboard"
+                replace
                 onClick={() =>
                   trackTelemetryEvent("clicked_payment_verify_go_dashboard", "navigation", {
                     stepName: "payment_verify",
@@ -201,6 +204,7 @@ export function PaymentVerifyPage() {
               </Link>
               <Link
                 to="/card"
+                replace
                 onClick={() =>
                   trackTelemetryEvent("clicked_payment_verify_view_card", "navigation", {
                     stepName: "payment_verify",
@@ -219,7 +223,7 @@ export function PaymentVerifyPage() {
             <h1 className="font-display text-3xl font-semibold text-gold-ink">Review Needed</h1>
             <p className="text-base text-ink-body">{result.message}</p>
             <div className="pt-1">
-              <Link to={returnToFinalHref} className="btn-primary">
+              <Link to={returnToFinalHref} replace className="btn-primary">
                 {isStillPending ? "Back to Final Step" : "Go to Dashboard"}
               </Link>
             </div>
@@ -232,6 +236,7 @@ export function PaymentVerifyPage() {
             <div className="flex flex-col sm:flex-row justify-center gap-3">
               <Link
                 to={returnToFinalHref}
+                replace
                 onClick={() =>
                   trackTelemetryEvent("clicked_payment_verify_return_final_step", "navigation", {
                     stepName: "payment_verify",
@@ -267,6 +272,7 @@ export function PaymentVerifyPage() {
               </button>
               <Link
                 to={returnToFinalHref}
+                replace
                 onClick={() =>
                   trackTelemetryEvent("clicked_payment_verify_return_final_step", "navigation", {
                     stepName: "payment_verify",

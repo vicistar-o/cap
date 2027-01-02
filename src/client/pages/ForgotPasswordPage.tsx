@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, Loader2 } from "lucide-react";
 import { formatNigerianPhone, normalizeNigerianPhone } from "../../shared/phone";
@@ -8,6 +8,11 @@ import { BirthMonthStep, BirthYearStep } from "../components/signup/BirthDatePic
 import { AlertBanner } from "../components/ui/AlertBanner";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, apiFetch } from "../lib/api";
+import {
+  createFlowHistoryLadder,
+  registerCapturePopHandler,
+  type FlowHistoryLadder,
+} from "../lib/historyGuard";
 import { triggerHaptic } from "../lib/haptics";
 
 type ResetStep = "phone" | "birthYear" | "birthMonth" | "password";
@@ -56,8 +61,99 @@ export function ForgotPasswordPage() {
   const [error, setError] = useState<string | null>(null);
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
+  const ladderRef = useRef<FlowHistoryLadder | null>(null);
+  const exitingRef = useRef(false);
+  const mountedRef = useRef(true);
   const submittingRef = useRef(false);
+  const busyRef = useRef(false);
   const stepIndex = STEPS.indexOf(step);
+  const liveStepIdxRef = useRef(stepIndex);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    liveStepIdxRef.current = stepIndex;
+  }, [stepIndex]);
+
+  useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+
+  // Android hardware Back button steps back one step cleanly without wiping form state or resetToken
+  useEffect(() => {
+    const ladder = createFlowHistoryLadder("capResetGuard");
+    ladderRef.current = ladder;
+
+    const unregister = registerCapturePopHandler(() => {
+      const idx = liveStepIdxRef.current;
+      if (submittingRef.current || busyRef.current) {
+        ladder.rearmCurrent(STEPS[idx]);
+        return true;
+      }
+      if (idx > 0) {
+        const prevIdx = idx - 1;
+        liveStepIdxRef.current = prevIdx;
+        triggerHaptic("light");
+        setError(null);
+        setStep(STEPS[prevIdx]);
+        return true;
+      }
+      return false;
+    }, 80);
+
+    return () => {
+      unregister();
+      ladder.destroy();
+      if (ladderRef.current === ladder) {
+        ladderRef.current = null;
+      }
+    };
+  }, []);
+
+  const advanceToStep = useCallback((nextStep: ResetStep) => {
+    const nextIdx = STEPS.indexOf(nextStep);
+    if (nextIdx > liveStepIdxRef.current) {
+      ladderRef.current?.pushStep(nextStep);
+    }
+    liveStepIdxRef.current = nextIdx;
+    setStep(nextStep);
+  }, []);
+
+  const jumpToPhoneStep = useCallback(() => {
+    const currentIdx = liveStepIdxRef.current;
+    if (currentIdx > 0) {
+      void ladderRef.current?.popSilent(currentIdx);
+    }
+    liveStepIdxRef.current = 0;
+    setStep("phone");
+  }, []);
+
+  const handleExitNavigate = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>, to: string) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+        return;
+      }
+      e.preventDefault();
+      if (exitingRef.current) return;
+      exitingRef.current = true;
+      void (async () => {
+        try {
+          await ladderRef.current?.unwindToBase();
+          if (mountedRef.current) {
+            navigate(to);
+          }
+        } finally {
+          exitingRef.current = false;
+        }
+      })();
+    },
+    [navigate],
+  );
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -75,13 +171,13 @@ export function ForgotPasswordPage() {
     triggerHaptic("medium");
     setError(null);
     // Advance locally without checking the server so we never reveal whether a phone number exists
-    setStep("birthYear");
+    advanceToStep("birthYear");
   };
 
   const handleVerifyDob = async () => {
     const canonicalPhone = normalizeNigerianPhone(phone);
     if (!canonicalPhone) {
-      setStep("phone");
+      jumpToPhoneStep();
       setError("Please enter a valid Nigerian phone number.");
       return;
     }
@@ -91,7 +187,14 @@ export function ForgotPasswordPage() {
     }
 
     setError(null);
+    busyRef.current = true;
     setBusy(true);
+    let pushedPasswordCushion = false;
+    if (ladderRef.current) {
+      // Push synchronously inside the click gesture before the async call expires user activation
+      ladderRef.current.pushStep("password");
+      pushedPasswordCushion = true;
+    }
     try {
       const res = await apiFetch<{ ok: boolean; resetToken: string }>("/api/auth/forgot-password/verify", {
         body: {
@@ -100,10 +203,16 @@ export function ForgotPasswordPage() {
           birthMonth,
         },
       });
+      if (!mountedRef.current) return;
       triggerHaptic("success");
       setResetToken(res.resetToken);
+      liveStepIdxRef.current = STEPS.indexOf("password");
       setStep("password");
     } catch (err) {
+      if (!mountedRef.current) return;
+      if (pushedPasswordCushion && ladderRef.current && ladderRef.current.getDepth() > 2) {
+        void ladderRef.current.popSilent(1);
+      }
       triggerHaptic("error");
       setError(
         err instanceof ApiError
@@ -111,7 +220,10 @@ export function ForgotPasswordPage() {
           : "Those details do not match our records. Please check your phone number, birth year, and birth month.",
       );
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -120,7 +232,7 @@ export function ForgotPasswordPage() {
     if (submittingRef.current) return;
 
     if (!resetToken) {
-      setStep("phone");
+      jumpToPhoneStep();
       setError("Please verify your details again to set a new password.");
       return;
     }
@@ -131,6 +243,12 @@ export function ForgotPasswordPage() {
 
     setError(null);
     submittingRef.current = true;
+    busyRef.current = true;
+    let pushedSubmittingCushion = false;
+    if (ladderRef.current) {
+      ladderRef.current.pushStep("submitting");
+      pushedSubmittingCushion = true;
+    }
     setBusy(true);
     triggerHaptic("medium");
 
@@ -142,16 +260,26 @@ export function ForgotPasswordPage() {
         },
       );
       triggerHaptic("success");
+      await ladderRef.current?.unwindToBase();
+      if (!mountedRef.current) return;
       setMember(res.member);
       navigate("/dashboard", { replace: true });
     } catch (err) {
       submittingRef.current = false;
+      busyRef.current = false;
+      if (!mountedRef.current) return;
       triggerHaptic("error");
       const msg = err instanceof ApiError ? err.message : "Could not update your password. Please try again.";
       setError(msg);
       if (err instanceof ApiError && err.status === 400 && msg.toLowerCase().includes("expired")) {
         setResetToken(null);
+        if (ladderRef.current && ladderRef.current.getDepth() > 0) {
+          void ladderRef.current.popSilent(ladderRef.current.getDepth());
+        }
+        liveStepIdxRef.current = 0;
         setStep("phone");
+      } else if (pushedSubmittingCushion && ladderRef.current && ladderRef.current.getDepth() > liveStepIdxRef.current) {
+        void ladderRef.current.popSilent(1);
       }
       setBusy(false);
     }
@@ -160,12 +288,11 @@ export function ForgotPasswordPage() {
   const handleBack = () => {
     triggerHaptic("light");
     setError(null);
-    const prevIdx = stepIndex - 1;
+    const prevIdx = liveStepIdxRef.current - 1;
     if (prevIdx >= 0) {
-      if (step === "password") {
-        setResetToken(null);
-      }
+      liveStepIdxRef.current = prevIdx;
       setStep(STEPS[prevIdx]);
+      void ladderRef.current?.popSilent(1);
     }
   };
 
@@ -190,6 +317,7 @@ export function ForgotPasswordPage() {
             ) : (
               <Link
                 to="/login"
+                onClick={(e) => handleExitNavigate(e, "/login")}
                 className="inline-flex items-center gap-1.5 rounded-full border border-border-warm bg-paper px-3 py-1.5 text-xs font-semibold text-ink hover:border-emerald-deep/40 min-h-[36px] shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
@@ -250,7 +378,7 @@ export function ForgotPasswordPage() {
                   type="button"
                   onClick={() => {
                     setError(null);
-                    setStep("phone");
+                    jumpToPhoneStep();
                   }}
                   className="text-xs font-semibold text-emerald-deep underline underline-offset-4 cursor-pointer"
                 >
@@ -301,7 +429,7 @@ export function ForgotPasswordPage() {
                 }}
                 onContinue={() => {
                   setError(null);
-                  setStep("birthMonth");
+                  advanceToStep("birthMonth");
                 }}
                 onBack={handleBack}
               />
@@ -399,16 +527,28 @@ export function ForgotPasswordPage() {
       <div className="mt-4 space-y-2 text-center">
         <p className="text-sm text-ink-muted">
           Remembered your password?{" "}
-          <Link to="/login" className="font-semibold text-emerald-deep underline underline-offset-4">
+          <Link
+            to="/login"
+            onClick={(e) => handleExitNavigate(e, "/login")}
+            className="font-semibold text-emerald-deep underline underline-offset-4"
+          >
             Sign in
           </Link>
         </p>
         <p className="text-xs text-ink-muted">
-          <Link to="/privacy" className="hover:text-emerald-deep underline underline-offset-2">
+          <Link
+            to="/privacy"
+            onClick={(e) => handleExitNavigate(e, "/privacy")}
+            className="hover:text-emerald-deep underline underline-offset-2"
+          >
             Privacy Policy
           </Link>
           {" · "}
-          <Link to="/terms" className="hover:text-emerald-deep underline underline-offset-2">
+          <Link
+            to="/terms"
+            onClick={(e) => handleExitNavigate(e, "/terms")}
+            className="hover:text-emerald-deep underline underline-offset-2"
+          >
             Terms of Participation
           </Link>
         </p>

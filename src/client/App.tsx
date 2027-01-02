@@ -72,12 +72,17 @@ function GlobalParamAndPixelTracker() {
   return null;
 }
 
+function RouteErrorBoundary({ children }: { children: React.ReactNode }) {
+  const { pathname, search } = useLocation();
+  return <ErrorBoundary resetKey={`${pathname}${search}`}>{children}</ErrorBoundary>;
+}
+
 export default function App() {
   return (
     <>
       <AppUpdateWatcher />
       <GlobalParamAndPixelTracker />
-      <ErrorBoundary>
+      <RouteErrorBoundary>
         <ScrollToTop />
         <Layout>
           <Suspense fallback={<PageLoadingSkeleton message="Loading page..." />}>
@@ -224,7 +229,7 @@ export default function App() {
             </Routes>
           </Suspense>
         </Layout>
-      </ErrorBoundary>
+      </RouteErrorBoundary>
     </>
   );
 }

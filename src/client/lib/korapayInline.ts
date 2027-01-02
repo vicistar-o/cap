@@ -28,6 +28,7 @@ declare global {
 }
 
 let scriptPromise: Promise<void> | null = null;
+const SCRIPT_LOAD_TIMEOUT_MS = 25000;
 
 function loadKorapayScript(): Promise<void> {
   if (typeof window === "undefined") {
@@ -41,18 +42,47 @@ function loadKorapayScript(): Promise<void> {
   }
 
   scriptPromise = new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const timer: { id: number | undefined } = { id: undefined };
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer.id !== undefined) window.clearTimeout(timer.id);
+      if (err) {
+        scriptPromise = null;
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+
+    timer.id = window.setTimeout(() => {
+      finish(new Error("Korapay checkout took too long to load. Please check your connection and try again."));
+    }, SCRIPT_LOAD_TIMEOUT_MS);
+
     const existing = document.querySelector<HTMLScriptElement>(`script[src="${KORAPAY_SCRIPT_URL}"]`);
     if (existing) {
       if (window.Korapay?.initialize) {
-        resolve();
+        finish();
         return;
       }
-      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener(
+        "load",
+        () => {
+          if (window.Korapay?.initialize) {
+            finish();
+          } else {
+            existing.remove();
+            finish(new Error("Korapay checkout loaded unexpectedly. Please refresh and try again."));
+          }
+        },
+        { once: true },
+      );
       existing.addEventListener(
         "error",
         () => {
-          scriptPromise = null;
-          reject(new Error("Could not load Korapay checkout. Please check your internet connection and try again."));
+          existing.remove();
+          finish(new Error("Could not load Korapay checkout. Please check your internet connection and try again."));
         },
         { once: true },
       );
@@ -64,15 +94,15 @@ function loadKorapayScript(): Promise<void> {
     script.async = true;
     script.onload = () => {
       if (window.Korapay?.initialize) {
-        resolve();
+        finish();
       } else {
-        scriptPromise = null;
-        reject(new Error("Korapay checkout loaded unexpectedly. Please refresh and try again."));
+        script.remove();
+        finish(new Error("Korapay checkout loaded unexpectedly. Please refresh and try again."));
       }
     };
     script.onerror = () => {
-      scriptPromise = null;
-      reject(new Error("Could not load Korapay checkout. Please check your internet connection and try again."));
+      script.remove();
+      finish(new Error("Could not load Korapay checkout. Please check your internet connection and try again."));
     };
     document.body.appendChild(script);
   });
@@ -100,6 +130,8 @@ export async function openKorapayInlineCheckout(
     throw new Error("Korapay checkout is not ready yet. Please try again.");
   }
 
+  let succeeded = false;
+
   window.Korapay.initialize({
     key: payload.publicKey,
     reference: payload.reference,
@@ -115,6 +147,8 @@ export async function openKorapayInlineCheckout(
     default_channel: "bank_transfer",
     metadata: payload.metadata,
     onSuccess: (data) => {
+      if (succeeded) return;
+      succeeded = true;
       callbacks.onSuccess(data?.reference || payload.reference);
     },
     onFailed: (data) => {
@@ -123,6 +157,7 @@ export async function openKorapayInlineCheckout(
       );
     },
     onClose: () => {
+      if (succeeded) return;
       callbacks.onClose?.();
     },
   });

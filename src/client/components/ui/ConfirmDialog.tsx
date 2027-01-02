@@ -1,5 +1,6 @@
-import React from "react";
+import React, { useEffect } from "react";
 import { X } from "lucide-react";
+import { useOverlayBackGuard } from "../../lib/historyGuard";
 
 export function ConfirmDialog({
   open,
@@ -9,6 +10,7 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   tone = "emerald",
   busy = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
   children,
@@ -20,10 +22,27 @@ export function ConfirmDialog({
   cancelLabel?: string;
   tone?: "emerald" | "gold" | "danger";
   busy?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
   children?: React.ReactNode;
 }) {
+  useOverlayBackGuard(open, onCancel, {
+    priority: 120,
+    canClose: () => !busy,
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) {
+        onCancel();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, busy, onCancel]);
+
   if (!open) return null;
   const confirmClass =
     tone === "danger" ? "btn-danger bg-crimson text-white border-crimson hover:bg-crimson/90" : tone === "gold" ? "btn-gold" : "btn-primary";
@@ -56,7 +75,7 @@ export function ConfirmDialog({
           <button type="button" onClick={onCancel} disabled={busy} className="btn-secondary btn-sm">
             {cancelLabel}
           </button>
-          <button type="button" onClick={onConfirm} disabled={busy} className={`${confirmClass} btn-sm`}>
+          <button type="button" onClick={onConfirm} disabled={busy || confirmDisabled} className={`${confirmClass} btn-sm`}>
             {busy ? "Working..." : confirmLabel}
           </button>
         </div>
