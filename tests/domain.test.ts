@@ -49,7 +49,7 @@ import {
 
 describe("CAP Shared Domain Rules", () => {
   it("matches exact specification membership tiers and recovery staircases", () => {
-    expect(TIERS.starter.stakeNgn).toBe(15000);
+    expect(TIERS.starter.stakeNgn).toBe(11000);
     expect(TIERS.starter.referralInstantCashNgn).toBe(6000);
     expect(TIERS.starter.referralActivityCreditsNgn).toBe(0);
     expect(TIERS.starter.referralTotalNgn).toBe(6000);
@@ -87,8 +87,8 @@ describe("CAP Shared Domain Rules", () => {
   });
 
   it("computes upgrade completion differences accurately", () => {
-    expect(getUpgradeCost("starter", "agent")).toBe(30000);
-    expect(getUpgradeCost("starter", "elder")).toBe(75000);
+    expect(getUpgradeCost("starter", "agent")).toBe(34000);
+    expect(getUpgradeCost("starter", "elder")).toBe(79000);
     expect(getUpgradeCost("agent", "elder")).toBe(45000);
     expect(getUpgradeCost("elder", "agent")).toBe(0);
     expect(getUpgradeCost("agent", "agent")).toBe(0);

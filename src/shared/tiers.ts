@@ -27,7 +27,7 @@ export const TIERS: Record<TierId, TierConfig> = {
     id: "starter",
     name: "Starter",
     tagline: "Begin your circle with dignity",
-    stakeNgn: 15000,
+    stakeNgn: 11000,
     credential: "Digital card",
     referralInstantCashNgn: 6000,
     referralActivityCreditsNgn: 0,
@@ -43,7 +43,7 @@ export const TIERS: Record<TierId, TierConfig> = {
     maxSlots: null,
     accentColor: "#2D6A57",
     highlights: [
-      "₦15,000 working capital stake — clear rules and Wednesday payouts",
+      "₦11,000 working capital stake — clear rules and Wednesday payouts",
       "₦6,000 direct cash reward per verified referral",
       "1 daily contribution slot for credits",
       "Digital Agent Member Card for WhatsApp",

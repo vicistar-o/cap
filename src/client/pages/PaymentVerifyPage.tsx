@@ -24,7 +24,7 @@ export function PaymentVerifyPage() {
   const { member, refreshMember } = useAuth();
   const { config } = useSystemConfig();
   const isStillPending = !member || member.status === "pending_payment";
-  const returnToLevelHref = isStillPending ? "/dashboard?step=level_select" : "/dashboard";
+  const returnToFinalHref = isStillPending ? "/dashboard?step=final_commitment" : "/dashboard";
   const [result, setResult] = useState<VerifyResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [pollState, setPollState] = useState<{ reference: string; count: number }>({
@@ -219,8 +219,8 @@ export function PaymentVerifyPage() {
             <h1 className="font-display text-3xl font-semibold text-gold-ink">Review Needed</h1>
             <p className="text-base text-ink-body">{result.message}</p>
             <div className="pt-1">
-              <Link to={returnToLevelHref} className="btn-primary">
-                {isStillPending ? "Back to Choose Your Level" : "Go to Dashboard"}
+              <Link to={returnToFinalHref} className="btn-primary">
+                {isStillPending ? "Back to Final Step" : "Go to Dashboard"}
               </Link>
             </div>
           </>
@@ -231,16 +231,16 @@ export function PaymentVerifyPage() {
             <p className="text-base text-ink-muted">{result.message || "The transaction could not be completed."}</p>
             <div className="flex flex-col sm:flex-row justify-center gap-3">
               <Link
-                to={returnToLevelHref}
+                to={returnToFinalHref}
                 onClick={() =>
-                  trackTelemetryEvent("clicked_payment_verify_return_level_select", "navigation", {
+                  trackTelemetryEvent("clicked_payment_verify_return_final_step", "navigation", {
                     stepName: "payment_verify",
                     metadata: { reference, payment_status: "failed" },
                   })
                 }
                 className="btn-primary"
               >
-                {isStillPending ? "Choose Your Level & Try Again" : "Return to Dashboard"}
+                {isStillPending ? "Try Payment Again" : "Return to Dashboard"}
               </Link>
             </div>
           </>
@@ -266,21 +266,21 @@ export function PaymentVerifyPage() {
                 Check Again Now
               </button>
               <Link
-                to={returnToLevelHref}
+                to={returnToFinalHref}
                 onClick={() =>
-                  trackTelemetryEvent("clicked_payment_verify_return_level_select", "navigation", {
+                  trackTelemetryEvent("clicked_payment_verify_return_final_step", "navigation", {
                     stepName: "payment_verify",
-                    metadata: { reference, payment_status: "pending", target: returnToLevelHref },
+                    metadata: { reference, payment_status: "pending", target: returnToFinalHref },
                   })
                 }
                 className="btn-secondary"
               >
-                {isStillPending ? "Back to Choose Level" : "Go to Dashboard"}
+                {isStillPending ? "Back to Payment Step" : "Go to Dashboard"}
               </Link>
             </div>
             {pollCount >= MAX_AUTO_POLLS && (
               <p className="text-sm text-ink-muted pt-2">
-                Still waiting? Reference: <span className="font-mono font-semibold text-ink">{reference}</span>. You can check again anytime or return to choose your level.
+                Still waiting? Reference: <span className="font-mono font-semibold text-ink">{reference}</span>. You can check again anytime or return to try payment again.
               </p>
             )}
           </>

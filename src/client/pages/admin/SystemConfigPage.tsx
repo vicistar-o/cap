@@ -335,7 +335,7 @@ export function SystemConfigPage() {
 
   const handleTestBrowserPixel = (eventName: MetaEventName) => {
     triggerHaptic("light");
-    const res = forceTrackMetaTestEvent(eventName, 15000);
+    const res = forceTrackMetaTestEvent(eventName, draft?.tiers.starter.stakeNgn ?? 11000);
     setToast({ tone: res.ok ? "success" : "error", text: res.message });
   };
 
@@ -672,7 +672,7 @@ export function SystemConfigPage() {
                     Member Activation Flow
                   </h2>
                   <p className="text-xs text-ink-muted mt-0.5">
-                    Control the reading explainer and audio note step shown before members pick their level.
+                    Control the reading explainer, audio note gate, and single-price entry offer on the final activation and payment screen.
                   </p>
                 </div>
 
@@ -681,7 +681,7 @@ export function SystemConfigPage() {
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-ink">Show Written Explainer Step</div>
                       <div className="text-xs text-ink-muted mt-0.5 leading-relaxed">
-                        Walks members through how our circle works with a reading gate before level choice.
+                        Walks members through how our circle works with a reading gate before final payment.
                       </div>
                     </div>
                     <span className="shrink-0 inline-flex items-center justify-center w-11 h-11 -mr-2 -my-1.5">
@@ -716,7 +716,7 @@ export function SystemConfigPage() {
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-ink">Enable Audio Note Gate</div>
                       <div className="text-xs text-ink-muted mt-0.5 leading-relaxed">
-                        Requires members to listen to at least 98% of the voice note before choosing their level. Turn ON once your audio file is uploaded.
+                        Requires members to listen to at least 98% of the voice note before final payment. Turn ON once your audio file is uploaded.
                       </div>
                     </div>
                     <span className="shrink-0 inline-flex items-center justify-center w-11 h-11 -mr-2 -my-1.5">
@@ -742,6 +742,58 @@ export function SystemConfigPage() {
                       Built-in ultra-compressed voice note: <code className="font-mono">/audio/final-cta.ogg</code> (Opus + M4A fallback), or paste a hosted audio URL.
                     </span>
                   </label>
+
+                  <div className="pt-3 border-t border-sand space-y-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-ink">Entry Offer &amp; Discount Anchor</h3>
+                      <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
+                        Unpaid members see one single price on the final audio screen — no multi-tier selector. Agent &amp; Elder remain available inside the active dashboard as upgrades.
+                      </p>
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      <NumberField
+                        label="Starter Anchor Price (Crossed-Out)"
+                        prefix="₦"
+                        min={0}
+                        value={draft.activationFlow.anchorPriceNgn}
+                        onChange={(v) => updateActivationFlow("anchorPriceNgn", v)}
+                        hint="Shown crossed out above the entry price when higher than Starter's price. Set to 0 to hide the discount anchor."
+                      />
+                      <NumberField
+                        label="Starter Entry Price (Final Charged)"
+                        prefix="₦"
+                        min={100}
+                        value={draft.tiers.starter.stakeNgn}
+                        onChange={(v) => updateTier("starter", "stakeNgn", v)}
+                        hint="Live Korapay checkout price charged on the final audio screen. Syncs directly with the Starter tier."
+                      />
+                    </div>
+                    <div className="rounded-xl bg-ivory border border-border-warm px-4 py-3 text-xs sm:text-sm text-ink-body num break-words">
+                      {draft.activationFlow.anchorPriceNgn > draft.tiers.starter.stakeNgn ? (
+                        <>
+                          Live final-screen price:{" "}
+                          <span className="line-through text-ink-muted font-semibold">
+                            {formatNgn(draft.activationFlow.anchorPriceNgn)}
+                          </span>{" "}
+                          →{" "}
+                          <strong className="text-emerald-deep">
+                            {formatNgn(draft.tiers.starter.stakeNgn)}
+                          </strong>{" "}
+                          <span className="text-gold-ink font-semibold">
+                            (Save {formatNgn(draft.activationFlow.anchorPriceNgn - draft.tiers.starter.stakeNgn)})
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          Live final-screen price:{" "}
+                          <strong className="text-emerald-deep">
+                            {formatNgn(draft.tiers.starter.stakeNgn)}
+                          </strong>{" "}
+                          one-time (anchor discount hidden)
+                        </>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </section>
             </div>
@@ -787,6 +839,13 @@ export function SystemConfigPage() {
                         min={100}
                         value={t.stakeNgn}
                         onChange={(v) => updateTier(tierId, "stakeNgn", v)}
+                        hint={
+                          tierId === "starter"
+                            ? draft.activationFlow.anchorPriceNgn > t.stakeNgn
+                              ? `Also controls the live final-screen price (anchor: ${formatNgn(draft.activationFlow.anchorPriceNgn)}).`
+                              : "Also controls the live entry price on the final activation screen."
+                            : undefined
+                        }
                       />
                       <NumberField
                         label="Referral Cash Reward (₦)"

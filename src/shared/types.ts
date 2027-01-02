@@ -397,6 +397,7 @@ export interface ActivationFlowConfig {
   compactTextEnabled: boolean;
   audioEnabled: boolean;
   audioUrl: string;
+  anchorPriceNgn: number;
 }
 
 export interface RecentMemberPaymentItem {

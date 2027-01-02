@@ -39,24 +39,25 @@ export function DashboardPage() {
   const { member: authMember, refreshMember } = useAuth();
   const { config, loading: configLoading, refreshConfig } = useSystemConfig();
   const [searchParams, setSearchParams] = useSearchParams();
-  const wantsDirectLevelSelect = searchParams.get("step") === "level_select";
+  const stepParam = searchParams.get("step");
+  const wantsDirectFinalStep = stepParam === "final_commitment" || stepParam === "level_select";
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [toast, setToast] = useState<{ tone: "success" | "error"; text: string } | null>(null);
   const [upgradeCheckout, setUpgradeCheckout] = useState<CheckoutPanelData | null>(null);
-  const [activationOpen, setActivationOpen] = useState(wantsDirectLevelSelect);
+  const [activationOpen, setActivationOpen] = useState(wantsDirectFinalStep);
   const [pendingOpenAfterConfig, setPendingOpenAfterConfig] = useState(false);
-  const [activationInitialStep, setActivationInitialStep] = useState<"payout_method" | "level_select">(
-    wantsDirectLevelSelect ? "level_select" : "payout_method",
+  const [activationInitialStep, setActivationInitialStep] = useState<"payout_method" | "final_commitment">(
+    wantsDirectFinalStep ? "final_commitment" : "payout_method",
   );
   const [countdownLabel, setCountdownLabel] = useState(() => formatNextWednesdayCountdown());
 
   const effectiveMember = data?.member ?? authMember;
-  const effectiveActivationOpen = activationOpen || wantsDirectLevelSelect;
-  const effectiveActivationInitialStep: "payout_method" | "level_select" = wantsDirectLevelSelect
-    ? "level_select"
+  const effectiveActivationOpen = activationOpen || wantsDirectFinalStep;
+  const effectiveActivationInitialStep: "payout_method" | "final_commitment" = wantsDirectFinalStep
+    ? "final_commitment"
     : activationInitialStep;
 
   // Track initial dashboard arrival once member is known
@@ -192,8 +193,8 @@ export function DashboardPage() {
 
   // Render the calm unpaid dashboard immediately from AuthContext (zero skeleton flash after signup/login)
   if (effectiveMember?.status === "pending_payment") {
-    if (wantsDirectLevelSelect && !config) {
-      return <PageLoadingSkeleton message="Preparing your levels…" />;
+    if (wantsDirectFinalStep && !config) {
+      return <PageLoadingSkeleton message="Preparing your final step…" />;
     }
     const elderSlotsRemaining = data?.elderSlotsRemaining ?? config?.rules.elderMaxSlots ?? 200;
     const firstName = effectiveMember.full_name.trim().split(/\s+/)[0] || effectiveMember.full_name;
@@ -278,7 +279,7 @@ export function DashboardPage() {
                 </>
               ) : (
                 <>
-                  <span>Choose Your Level &amp; Join</span>
+                  <span>Take Your Seat &amp; Join</span>
                   <ArrowRight className="w-5 h-5 shrink-0" />
                 </>
               )}

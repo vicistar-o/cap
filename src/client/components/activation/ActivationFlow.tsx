@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { NIGERIAN_BANKS_FALLBACK, sortNigerianBanks, type NigerianBank } from "../../../shared/banks";
 import { formatNigerianPhoneInternational, normalizeNigerianPhone } from "../../../shared/phone";
-import { formatNgn, type TierId } from "../../../shared/tiers";
+import { formatNgn } from "../../../shared/tiers";
 import type { MemberMe, SystemConfigBundle } from "../../../shared/types";
 import { ApiError, apiFetch } from "../../lib/api";
 import { triggerHaptic } from "../../lib/haptics";
@@ -40,7 +40,6 @@ import {
   startTelemetryAttempt,
   trackTelemetryEvent,
 } from "../../lib/telemetry";
-import { AnchoredTierSelector } from "../AnchoredTierSelector";
 import type { CheckoutPanelData } from "../CheckoutPanel";
 import { NigerianPhoneInput } from "../NigerianPhoneInput";
 import { SealMark } from "../SealMark";
@@ -56,8 +55,7 @@ type ActivationStep =
   | "notif_input"
   | "notif_confirm"
   | "commitment_info"
-  | "final_commitment"
-  | "level_select";
+  | "final_commitment";
 
 type ExitView = "none" | "exit_prompt" | "inquiry";
 
@@ -143,14 +141,13 @@ export function ActivationFlow({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [audioCurrentTime, setAudioCurrentTime] = useState(0);
-  const [audioDuration, setAudioDuration] = useState(38);
+  const [audioDuration, setAudioDuration] = useState(48);
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [audioQualified, setAudioQualified] = useState(false);
   const [audioError, setAudioError] = useState(false);
 
-  // Level selection & direct Korapay launch (nothing preselected — conscious choice creates commitment)
-  const [selectedTier, setSelectedTier] = useState<TierId | null>(null);
-  const [checkoutBusyTier, setCheckoutBusyTier] = useState<TierId | null>(null);
+  // Single-price entry checkout (Starter tier with optional discount anchor — direct Korapay launch)
+  const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [lastPaymentRef, setLastPaymentRef] = useState<string | null>(null);
 
@@ -225,10 +222,9 @@ export function ActivationFlow({
       setNavDir("forward");
       setBankError(null);
       setNotifError(null);
-      setSelectedTier(null);
       setCheckoutError(null);
       setLastPaymentRef(null);
-      setAudioQualified(startStep === "level_select");
+      setAudioQualified(startStep === "final_commitment");
       setAudioError(false);
       setBankFieldsRevealed(false);
       setCompactUnlocked(false);
@@ -337,14 +333,14 @@ export function ActivationFlow({
     };
   }, [open, banksLiveLoaded]);
 
-  // Track Meta ViewContent when member reaches the tier selection screen
+  // Track Meta ViewContent when member reaches the final commitment / entry offer screen
   useEffect(() => {
-    if (!open || step !== "level_select") return;
+    if (!open || step !== "final_commitment") return;
     trackMetaViewContent({
-      contentName: "Membership Levels",
+      contentName: config.tiers.starter.name,
       contentCategory: "membership",
     });
-  }, [open, step]);
+  }, [open, step, config.tiers.starter.name]);
 
   // Clear any legacy localStorage/sessionStorage drafts on mount so refreshes always start clean
   useEffect(() => {
@@ -388,7 +384,7 @@ export function ActivationFlow({
     readerScrollMilestonesRef.current.clear();
 
     const startStep = initialStep ?? "payout_method";
-    if (startStep === "level_select") {
+    if (startStep === "final_commitment") {
       preloadKorapayScript();
     }
 
@@ -419,10 +415,9 @@ export function ActivationFlow({
       notif_confirm: "viewed_step_3_notif_confirmation",
       commitment_info: "viewed_step_4a_commitment_info",
       final_commitment: "viewed_step_4b_final_commitment_audio",
-      level_select: "viewed_step_5_level_select",
     };
 
-    if (step === "level_select") {
+    if (step === "commitment_info" || step === "final_commitment") {
       preloadKorapayScript();
     }
 
@@ -489,8 +484,6 @@ export function ActivationFlow({
   const getPreviousStep = useCallback(
     (cur: ActivationStep): ActivationStep | "exit" => {
       switch (cur) {
-        case "level_select":
-          return "final_commitment";
         case "final_commitment":
           return textEnabled ? "commitment_info" : "notif_confirm";
         case "commitment_info":
@@ -900,22 +893,19 @@ export function ActivationFlow({
     }
   };
 
-  const handleChooseLevel = async (tierId: TierId) => {
+  const handleStartEntryPayment = async () => {
+    const entryTierId = "starter" as const;
+    const entryTier = config.tiers.starter;
+    const entryPriceNgn = entryTier.stakeNgn;
+    const anchorPriceNgn = config.activationFlow.anchorPriceNgn ?? 0;
+    const hasAnchorDiscount = anchorPriceNgn > entryPriceNgn;
+
     setCheckoutError(null);
-    setCheckoutBusyTier(tierId);
+    setCheckoutBusy(true);
     triggerHaptic("medium");
-    trackFlow("clicked_level_card", "conversion", {
-      stepName: "level_select",
-      direction: "forward",
-      immediate: true,
-      extra: {
-        selected_tier: tierId,
-        amount_ngn: config.tiers[tierId].stakeNgn,
-      },
-    });
     try {
       const res = await apiFetch<CheckoutPanelData>("/api/payments/initialize-stake", {
-        body: { tier: tierId, metaAttribution: getMetaAttributionPayload() },
+        body: { tier: entryTierId, metaAttribution: getMetaAttributionPayload() },
       });
       setLastPaymentRef(res.reference);
       trackMetaInitiateCheckout({
@@ -926,13 +916,15 @@ export function ActivationFlow({
         member,
       });
       trackFlow("stake_checkout_initialized", "payment", {
-        stepName: "level_select",
+        stepName: "final_commitment",
         direction: "forward",
         immediate: true,
         extra: {
-          selected_tier: tierId,
+          selected_tier: entryTierId,
           target_tier: res.targetTier,
           amount_ngn: res.amountNgn,
+          anchor_price_ngn: anchorPriceNgn,
+          has_anchor_discount: hasAnchorDiscount,
           reference: res.reference,
           has_inline: Boolean(res.inlineCheckout),
           has_hosted: Boolean(res.checkoutUrl),
@@ -941,35 +933,39 @@ export function ActivationFlow({
 
       if (res.inlineCheckout) {
         trackFlow("clicked_pay_korapay_inline", "payment", {
-          stepName: "level_select",
+          stepName: "final_commitment",
           immediate: true,
           extra: {
             reference: res.reference,
             target_tier: res.targetTier,
             amount_ngn: res.amountNgn,
+            anchor_price_ngn: anchorPriceNgn,
+            has_anchor_discount: hasAnchorDiscount,
           },
         });
         await openKorapayInlineCheckout(res.inlineCheckout, {
           onSuccess: (ref) => {
             trackFlow("korapay_inline_completed", "conversion", {
-              stepName: "level_select",
+              stepName: "final_commitment",
               direction: "forward",
               immediate: true,
               extra: {
                 reference: ref,
                 target_tier: res.targetTier,
                 amount_ngn: res.amountNgn,
+                anchor_price_ngn: anchorPriceNgn,
+                has_anchor_discount: hasAnchorDiscount,
                 payment_status: "inline_success",
               },
             });
             void flushTelemetry(true);
-            setCheckoutBusyTier(null);
+            setCheckoutBusy(false);
             onClose();
             navigate(`/payment/verify?reference=${encodeURIComponent(ref)}`);
           },
           onFailed: (msg) => {
             trackFlow("korapay_inline_failed", "payment", {
-              stepName: "level_select",
+              stepName: "final_commitment",
               immediate: true,
               extra: {
                 reference: res.reference,
@@ -979,19 +975,19 @@ export function ActivationFlow({
                 error_message: (msg || "").slice(0, 140),
               },
             });
-            setCheckoutBusyTier(null);
+            setCheckoutBusy(false);
             setCheckoutError(msg || "Payment was not completed. Please try again.");
           },
           onClose: () => {
             trackFlow("korapay_inline_closed", "payment", {
-              stepName: "level_select",
+              stepName: "final_commitment",
               extra: {
                 reference: res.reference,
                 target_tier: res.targetTier,
                 amount_ngn: res.amountNgn,
               },
             });
-            setCheckoutBusyTier(null);
+            setCheckoutBusy(false);
           },
         });
         return;
@@ -999,12 +995,14 @@ export function ActivationFlow({
 
       if (res.checkoutUrl) {
         trackFlow("clicked_pay_korapay_hosted", "payment", {
-          stepName: "level_select",
+          stepName: "final_commitment",
           immediate: true,
           extra: {
             reference: res.reference,
             target_tier: res.targetTier,
             amount_ngn: res.amountNgn,
+            anchor_price_ngn: anchorPriceNgn,
+            has_anchor_discount: hasAnchorDiscount,
           },
         });
         void flushTelemetry(true);
@@ -1013,16 +1011,16 @@ export function ActivationFlow({
       }
 
       setCheckoutError(res.warning || "Could not open payment checkout right now. Please try again.");
-      setCheckoutBusyTier(null);
+      setCheckoutBusy(false);
     } catch (err) {
       triggerHaptic("error");
       const msg = err instanceof ApiError ? err.message : "Could not start checkout.";
       trackFlow("stake_checkout_init_failed", "error", {
-        stepName: "level_select",
-        extra: { selected_tier: tierId, error_message: msg.slice(0, 140) },
+        stepName: "final_commitment",
+        extra: { selected_tier: entryTierId, amount_ngn: entryPriceNgn, error_message: msg.slice(0, 140) },
       });
       setCheckoutError(msg);
-      setCheckoutBusyTier(null);
+      setCheckoutBusy(false);
     }
   };
 
@@ -1034,6 +1032,10 @@ export function ActivationFlow({
     notifMethod === "email"
       ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(notifContact.trim())
       : Boolean(normalizedNotifPhone);
+  const entryPriceNgn = config.tiers.starter.stakeNgn;
+  const anchorPriceNgn = config.activationFlow.anchorPriceNgn ?? 0;
+  const hasAnchorDiscount = anchorPriceNgn > entryPriceNgn;
+  const savingsNgn = hasAnchorDiscount ? anchorPriceNgn - entryPriceNgn : 0;
 
   return (
     <>
@@ -1094,7 +1096,7 @@ export function ActivationFlow({
             if (audioRef.current && !isScrubbing) {
               const t = audioRef.current.currentTime;
               setAudioCurrentTime(t);
-              const dur = audioRef.current.duration || audioDuration || 38;
+              const dur = audioRef.current.duration || audioDuration || 48;
               if (!audioQualified && dur > 0 && t / dur >= 0.98) {
                 setAudioQualified(true);
                 triggerHaptic("success");
@@ -1118,9 +1120,9 @@ export function ActivationFlow({
         >
           {audioUrl === "/audio/final-cta.ogg" || audioUrl === "/audio/final-cta.mp3" ? (
             <>
-              <source src="/audio/final-cta.ogg" type="audio/ogg; codecs=opus" />
+              <source src="/audio/final-cta.ogg?v=2" type="audio/ogg; codecs=opus" />
               <source
-                src="/audio/final-cta.m4a"
+                src="/audio/final-cta.m4a?v=2"
                 type="audio/mp4"
                 onError={() => {
                   setIsPlaying(false);
@@ -1181,7 +1183,7 @@ export function ActivationFlow({
           {/* Body */}
           <div
             className={`flex-1 flex flex-col mx-auto w-full ${
-              step === "level_select" ? "justify-center max-w-[440px] py-2.5 sm:py-4" : "justify-start max-w-md py-6"
+              step === "final_commitment" ? "justify-start max-w-md py-4 sm:py-6" : "justify-start max-w-md py-6"
             }`}
           >
             {/* EXIT PROMPT */}
@@ -1880,257 +1882,204 @@ export function ActivationFlow({
                   </div>
                 )}
 
-                {/* STEP 4B: FINAL COMMITMENT — NO surprise reduction, NO prices! Audio gate -> Choose Your Level & Join */}
+                {/* STEP 4B: FINAL COMMITMENT — Audio gate + single-price discount anchor + direct Korapay checkout */}
                 {step === "final_commitment" && (
-                  <div className="space-y-5 animate-step-in">
-                    <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-gold-soft text-gold-ink border border-border-gold">
-                      Final Step · Ready to Join
-                    </span>
-                    <h1 className="font-display text-2xl sm:text-3xl font-semibold text-emerald-deep leading-snug">
-                      Everything is set for you
-                    </h1>
+                  <div className="space-y-4 animate-step-in">
+                      <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-gold-soft text-gold-ink border border-border-gold">
+                        Final Step · Take Your Seat
+                      </span>
+                      <h1 className="font-display text-2xl sm:text-3xl font-semibold text-emerald-deep leading-snug">
+                        Everything is set for you
+                      </h1>
 
-                    {/* Audio explainer (controlled by Admin toggle — 98% listen lock) */}
-                    {audioEnabled && (
-                      <div className="card-surface p-4 flex items-center gap-3.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleAudio()}
-                          aria-label={isPlaying ? "Pause note" : "Play note"}
-                          className="w-12 h-12 rounded-full bg-emerald-deep hover:bg-emerald-mid text-white flex items-center justify-center shrink-0 cursor-pointer"
-                        >
-                          {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
-                        </button>
-                        <div className="flex-1 min-w-0 space-y-1.5">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
-                            <Volume2 className="w-3.5 h-3.5 text-emerald-deep shrink-0" />
-                            <span>Listen to this short note first</span>
+                      {/* Audio explainer (controlled by Admin toggle — 98% listen lock) */}
+                      {audioEnabled && (
+                        <div className="card-surface p-4 flex items-center gap-3.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleAudio()}
+                            aria-label={isPlaying ? "Pause note" : "Play note"}
+                            className="w-12 h-12 rounded-full bg-emerald-deep hover:bg-emerald-mid text-white flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+                          </button>
+                          <div className="flex-1 min-w-0 space-y-1.5">
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-ink">
+                              <Volume2 className="w-3.5 h-3.5 text-emerald-deep shrink-0" />
+                              <span>Listen to this short note first</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={audioDuration || 48}
+                              step={0.1}
+                              value={Math.min(audioCurrentTime, audioDuration || 48)}
+                              onPointerDown={() => setIsScrubbing(true)}
+                              onPointerUp={(e) => {
+                                setIsScrubbing(false);
+                                trackFlow("scrubbed_explainer_audio", "engagement", {
+                                  stepName: "final_commitment",
+                                  extra: {
+                                    seek_position_seconds: Math.round(parseFloat(e.currentTarget.value) || 0),
+                                  },
+                                });
+                              }}
+                              onChange={(e) => {
+                                const next = parseFloat(e.target.value);
+                                setAudioCurrentTime(next);
+                                if (audioRef.current && audioRef.current.readyState >= 1) {
+                                  audioRef.current.currentTime = next;
+                                }
+                              }}
+                              className="w-full h-1.5 bg-sand rounded-lg appearance-none cursor-pointer accent-emerald-deep"
+                            />
+                            <div className="flex justify-between text-[11px] font-mono text-ink-muted">
+                              <span>{formatAudioTime(audioCurrentTime)}</span>
+                              <span>{formatAudioTime(audioDuration)}</span>
+                            </div>
+                            {audioError && (
+                              <p className="text-xs text-crimson">
+                                Audio note is still being prepared. Check back shortly.
+                              </p>
+                            )}
                           </div>
-                          <input
-                            type="range"
-                            min={0}
-                            max={audioDuration || 38}
-                            step={0.1}
-                            value={Math.min(audioCurrentTime, audioDuration || 38)}
-                            onPointerDown={() => setIsScrubbing(true)}
-                            onPointerUp={(e) => {
-                              setIsScrubbing(false);
-                              trackFlow("scrubbed_explainer_audio", "engagement", {
-                                stepName: "final_commitment",
-                                extra: {
-                                  seek_position_seconds: Math.round(parseFloat(e.currentTarget.value) || 0),
-                                },
-                              });
-                            }}
-                            onChange={(e) => {
-                              const next = parseFloat(e.target.value);
-                              setAudioCurrentTime(next);
-                              if (audioRef.current && audioRef.current.readyState >= 1) {
-                                audioRef.current.currentTime = next;
-                              }
-                            }}
-                            className="w-full h-1.5 bg-sand rounded-lg appearance-none cursor-pointer accent-emerald-deep"
-                          />
-                          <div className="flex justify-between text-[11px] font-mono text-ink-muted">
-                            <span>{formatAudioTime(audioCurrentTime)}</span>
-                            <span>{formatAudioTime(audioDuration)}</span>
-                          </div>
-                          {audioError && (
-                            <p className="text-xs text-crimson">
-                              Audio note is still being prepared. Check back shortly.
-                            </p>
-                          )}
                         </div>
-                      </div>
-                    )}
+                      )}
 
-                    {/* Clean confirmed details summary */}
-                    <div className="card-surface p-5 space-y-2.5 text-sm">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-ink-muted">Collection Bank</span>
-                        <span className="font-semibold text-ink text-right">
-                          {selectedBankName || member.bank_name || "—"} (
-                          {accountNumber || member.account_number
-                            ? `•••• ${(accountNumber || member.account_number || "").slice(-4)}`
-                            : "—"}
-                          )
-                        </span>
-                      </div>
-                      {(accountName || member.account_name) && (
-                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-sand">
-                          <span className="text-ink-muted">Account Name</span>
-                          <span className="font-semibold text-emerald-deep text-right uppercase break-words">
-                            {accountName || member.account_name}
+                      {/* Single-Price Discount Anchor Card (zero benefits list, zero negativity) */}
+                      {hasAnchorDiscount ? (
+                        <div className="rounded-2xl bg-paper border-2 border-emerald-deep/75 p-4 space-y-2.5 shadow-sm">
+                          <div className="flex items-center justify-between gap-3 border-b border-sand pb-2.5">
+                            <div className="flex flex-col gap-1 min-w-0">
+                              <span className="inline-flex w-fit items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-gold-soft text-gold-ink border border-border-gold">
+                                Today&apos;s Reduction
+                              </span>
+                              <span className="text-lg sm:text-xl line-through text-ink-muted font-bold decoration-ink-muted/70 decoration-2 num">
+                                {formatNgn(anchorPriceNgn)}
+                              </span>
+                            </div>
+                            <span className="font-display text-3xl sm:text-4xl font-bold text-emerald-deep tracking-tight num shrink-0">
+                              {formatNgn(entryPriceNgn)}
+                            </span>
+                          </div>
+                          <p className="text-sm font-medium text-ink-body leading-snug break-words">
+                            You qualified for today&apos;s entry reduction — you only pay{" "}
+                            <strong className="text-emerald-deep font-bold num">{formatNgn(entryPriceNgn)}</strong>{" "}
+                            once today (save <span className="num font-semibold">{formatNgn(savingsNgn)}</span>).
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="rounded-2xl bg-paper border border-border-warm p-4 flex items-center justify-between gap-3">
+                          <span className="text-sm font-semibold text-ink-muted">One-Time Entry Fee</span>
+                          <span className="font-display text-2xl sm:text-3xl font-bold text-emerald-deep num shrink-0">
+                            {formatNgn(entryPriceNgn)}
                           </span>
                         </div>
                       )}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-sand">
-                        <span className="text-ink-muted">Update Channel</span>
-                        <span className="font-semibold text-ink uppercase">{notifMethod}</span>
-                      </div>
-                    </div>
 
-                    {/* Button ONLY unlocks once audio >= 98% (or immediately when audio toggle is OFF in Admin) */}
-                    {!audioEnabled || audioQualified ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          pauseAudio();
-                          triggerHaptic("medium");
-                          trackFlow(
-                            audioEnabled
-                              ? "clicked_choose_level_after_audio"
-                              : "clicked_choose_level_audio_disabled",
-                            "conversion",
-                            {
-                              stepName: "final_commitment",
-                              direction: "forward",
-                              extra: { audio_qualified: audioQualified },
-                            },
-                          );
-                          goForward("level_select");
-                        }}
-                        className="btn-primary btn-lg w-full"
-                      >
-                        Choose Your Level &amp; Join
-                        <ArrowRight className="w-5 h-5" />
-                      </button>
-                    ) : (
-                      <div className="w-full min-h-[56px] rounded-2xl bg-parchment border border-border-warm flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-ink-muted text-center">
-                        <Volume2 className="w-4 h-4 shrink-0" />
-                        <span>Listen to the note above to continue</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* STEP 5: CHOOSE YOUR LEVEL — Calm, High-to-Low + Future Vision, Nothing Preselected, Direct Korapay Launch */}
-                {step === "level_select" && (() => {
-                  const activeTier = selectedTier ? config.tiers[selectedTier] : null;
-                  const chipBankName = selectedBankName || member.bank_name || "";
-                  const chipAccountNumber = accountNumber || member.account_number || "";
-                  const busy = checkoutBusyTier !== null;
-                  return (
-                    <div className="space-y-3.5 animate-step-in">
-                      <div className="text-center space-y-1">
-                        <h1 className="font-display text-[23px] sm:text-[28px] font-semibold text-emerald-deep leading-tight">
-                          Choose how you would like to join
-                        </h1>
-                        {chipBankName && chipAccountNumber ? (
-                          <p className="text-xs sm:text-sm text-ink-muted leading-snug">
-                            Your {chipBankName} account (•••• {chipAccountNumber.slice(-4)}) is ready.
-                          </p>
-                        ) : (
-                          <p className="text-xs sm:text-sm text-ink-muted leading-snug">
-                            Pay once, earn every Wednesday, and step up whenever you are ready.
-                          </p>
+                      {/* Clean confirmed details summary */}
+                      <div className="card-surface p-3.5 sm:p-4 space-y-2 text-xs sm:text-sm">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-ink-muted">Collection Bank</span>
+                          <span className="font-semibold text-ink text-right break-words">
+                            {selectedBankName || member.bank_name || "—"} (
+                            {accountNumber || member.account_number
+                              ? `•••• ${(accountNumber || member.account_number || "").slice(-4)}`
+                              : "—"}
+                            )
+                          </span>
+                        </div>
+                        {(accountName || member.account_name) && (
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-sand">
+                            <span className="text-ink-muted">Account Name</span>
+                            <span className="font-semibold text-emerald-deep text-right uppercase break-words">
+                              {accountName || member.account_name}
+                            </span>
+                          </div>
                         )}
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-sand">
+                          <span className="text-ink-muted">Update Channel</span>
+                          <span className="font-semibold text-ink uppercase">{notifMethod}</span>
+                        </div>
                       </div>
 
                       {checkoutError && <AlertBanner tone="error">{checkoutError}</AlertBanner>}
 
-                      <AnchoredTierSelector
-                        config={config}
-                        selectedTier={selectedTier}
-                        elderSlotsRemaining={elderSlotsRemaining}
-                        disabled={busy}
-                        onSelectTier={(tierId) => {
-                          triggerHaptic("selection");
-                          setCheckoutError(null);
-                          if (tierId !== selectedTier) {
-                            trackTelemetryEvent("selected_level_option", "funnel_decision", {
-                              direction: "neutral",
-                              stepName: "level_select",
-                              metadata: {
-                                payout_method: payoutMethod,
-                                bank_name: selectedBankName || null,
-                                bank_code: selectedBankCode || null,
-                                account_number_last4: maskAccountLast4(accountNumber),
-                                has_verified_account: Boolean(accountName),
-                                verified_account_name: accountName || null,
-                                notif_channel: notifMethod,
-                                contact_preview: maskContactPreview(notifContact, notifMethod),
-                                elder_slots_remaining: elderSlotsRemaining,
-                                text_enabled: textEnabled,
-                                compact_text_enabled: compactTextEnabled,
-                                audio_enabled: audioEnabled,
-                                selected_tier: tierId,
-                                previous_tier: selectedTier,
-                                amount_ngn: config.tiers[tierId].stakeNgn,
-                              },
-                            });
-                            setSelectedTier(tierId);
-                          }
-                        }}
-                      />
-
+                      {/* Direct payment CTA gate — unlocks once audio >= 98% (or immediately when audio is OFF) */}
                       <div className="space-y-2">
-                        <button
-                          type="button"
-                          disabled={busy || !activeTier}
-                          onClick={() => {
-                            if (selectedTier) void handleChooseLevel(selectedTier);
-                          }}
-                          className={`btn-lg w-full ${
-                            !activeTier
-                              ? "rounded-2xl min-h-[54px] px-5 bg-parchment border border-border-warm text-ink-muted font-semibold cursor-not-allowed flex items-center justify-center gap-2"
-                              : selectedTier === "elder"
-                                ? "btn-gold"
-                                : "btn-primary"
-                          }`}
-                        >
-                          {busy && activeTier ? (
-                            <>
-                              <Loader2 className="w-5 h-5 animate-spin" />
-                              Opening secure payment...
-                            </>
-                          ) : activeTier ? (
-                            <>
-                              Join as {activeTier.name} · {formatNgn(activeTier.stakeNgn)}
-                              <ArrowRight className="w-5 h-5" />
-                            </>
-                          ) : (
-                            <span>Select a level above to continue</span>
-                          )}
-                        </button>
+                        {!audioEnabled || audioQualified ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={checkoutBusy}
+                              onClick={() => {
+                                pauseAudio();
+                                triggerHaptic("medium");
+                                trackFlow(
+                                  audioEnabled
+                                    ? "clicked_join_pay_after_audio"
+                                    : "clicked_join_pay_audio_disabled",
+                                  "conversion",
+                                  {
+                                    stepName: "final_commitment",
+                                    direction: "forward",
+                                    immediate: true,
+                                    extra: {
+                                      audio_qualified: audioQualified,
+                                      amount_ngn: entryPriceNgn,
+                                      anchor_price_ngn: anchorPriceNgn,
+                                      has_anchor_discount: hasAnchorDiscount,
+                                    },
+                                  },
+                                );
+                                void handleStartEntryPayment();
+                              }}
+                              className="btn-primary btn-lg w-full whitespace-normal leading-snug text-center"
+                            >
+                              {checkoutBusy ? (
+                                <>
+                                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                                  <span>Opening secure payment...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="whitespace-normal leading-snug text-center">
+                                    Join Us &amp; Take Your Seat · {formatNgn(entryPriceNgn)}
+                                  </span>
+                                  <ArrowRight className="w-5 h-5 shrink-0" />
+                                </>
+                              )}
+                            </button>
 
-                        {lastPaymentRef && !busy && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              trackTelemetryEvent("clicked_i_have_paid_verify", "payment", {
-                                direction: "forward",
-                                stepName: "level_select",
-                                immediate: true,
-                                metadata: {
-                                  payout_method: payoutMethod,
-                                  bank_name: selectedBankName || null,
-                                  bank_code: selectedBankCode || null,
-                                  account_number_last4: maskAccountLast4(accountNumber),
-                                  has_verified_account: Boolean(accountName),
-                                  verified_account_name: accountName || null,
-                                  notif_channel: notifMethod,
-                                  contact_preview: maskContactPreview(notifContact, notifMethod),
-                                  elder_slots_remaining: elderSlotsRemaining,
-                                  text_enabled: textEnabled,
-                                  compact_text_enabled: compactTextEnabled,
-                                  audio_enabled: audioEnabled,
-                                  reference: lastPaymentRef,
-                                },
-                              });
-                              void flushTelemetry(true);
-                              onClose();
-                              navigate(`/payment/verify?reference=${encodeURIComponent(lastPaymentRef)}`);
-                            }}
-                            className="w-full py-1 text-center text-xs font-semibold text-emerald-deep underline underline-offset-2 cursor-pointer"
-                          >
-                            Already completed your transfer? Verify my payment
-                          </button>
+                            {lastPaymentRef && !checkoutBusy && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  trackFlow("clicked_i_have_paid_verify", "payment", {
+                                    stepName: "final_commitment",
+                                    direction: "forward",
+                                    immediate: true,
+                                    extra: { reference: lastPaymentRef },
+                                  });
+                                  void flushTelemetry(true);
+                                  onClose();
+                                  navigate(`/payment/verify?reference=${encodeURIComponent(lastPaymentRef)}`);
+                                }}
+                                className="w-full py-1.5 text-center text-xs font-semibold text-emerald-deep underline underline-offset-2 cursor-pointer"
+                              >
+                                Already completed your transfer? Verify my payment
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <div className="w-full min-h-[56px] rounded-2xl bg-parchment border border-border-warm flex items-center justify-center gap-2 px-4 py-3 text-sm font-semibold text-ink-muted text-center whitespace-normal leading-snug">
+                            <Volume2 className="w-4 h-4 shrink-0" />
+                            <span>Listen to the note above to continue</span>
+                          </div>
                         )}
                       </div>
-                    </div>
-                  );
-                })()}
+                  </div>
+                )}
               </>
             )}
           </div>

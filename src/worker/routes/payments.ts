@@ -78,7 +78,7 @@ async function enrichAttributionAndTrackCheckout(
   await sendMetaCapiEvent(c.env.DB, c.env, {
     eventId: buildInitiateCheckoutEventId(reference),
     eventName: "InitiateCheckout",
-    eventSourceUrl: metaAttribution?.eventSourceUrl || `${getPublicBaseUrl(c.env, c.req.url)}/dashboard?step=level_select`,
+    eventSourceUrl: metaAttribution?.eventSourceUrl || `${getPublicBaseUrl(c.env, c.req.url)}/dashboard?step=final_commitment`,
     valueNgn: amountNgn,
     currency: "NGN",
     user: {

@@ -32,6 +32,7 @@ interface SystemConfigRow {
   activation_compact_text_enabled: number;
   activation_audio_enabled: number;
   activation_audio_url: string;
+  activation_anchor_price_ngn?: number;
   meta_pixel_enabled?: number;
   meta_pixel_id?: string;
   meta_domain_verification?: string;
@@ -191,6 +192,7 @@ export async function getSystemConfig(db: D1Database): Promise<SystemConfigBundl
       compactTextEnabled: Boolean(sysRow.activation_compact_text_enabled ?? 1),
       audioEnabled: Boolean(sysRow.activation_audio_enabled ?? 0),
       audioUrl: sysRow.activation_audio_url || "/audio/final-cta.ogg",
+      anchorPriceNgn: Number(sysRow.activation_anchor_price_ngn ?? 15000),
     },
     metaTracking: {
       pixelEnabled: Boolean(sysRow.meta_pixel_enabled ?? 1),
@@ -330,6 +332,7 @@ export const updateSystemConfigSchema = z.object({
       compactTextEnabled: z.boolean(),
       audioEnabled: z.boolean(),
       audioUrl: z.string().trim().min(1).max(300),
+      anchorPriceNgn: z.number().int().min(0).max(50_000_000).optional(),
     })
     .optional(),
   metaTracking: z
@@ -391,6 +394,7 @@ export async function updateSystemConfig(
            activation_compact_text_enabled = COALESCE(?, activation_compact_text_enabled),
            activation_audio_enabled = COALESCE(?, activation_audio_enabled),
            activation_audio_url = COALESCE(?, activation_audio_url),
+           activation_anchor_price_ngn = COALESCE(?, activation_anchor_price_ngn),
            meta_pixel_enabled = COALESCE(?, meta_pixel_enabled),
            meta_pixel_id = COALESCE(?, meta_pixel_id),
            meta_domain_verification = COALESCE(?, meta_domain_verification),
@@ -422,6 +426,7 @@ export async function updateSystemConfig(
         af ? (af.compactTextEnabled ? 1 : 0) : null,
         af ? (af.audioEnabled ? 1 : 0) : null,
         af ? af.audioUrl : null,
+        af && af.anchorPriceNgn !== undefined ? af.anchorPriceNgn : null,
         mt ? (mt.pixelEnabled ? 1 : 0) : null,
         mt ? cleanedPixelId : null,
         mt ? cleanedDomainVerification : null,
@@ -508,6 +513,7 @@ export async function updateSystemConfig(
         operatorId,
         JSON.stringify({
           starterStake: input.tiers.starter.stakeNgn,
+          starterAnchorPrice: af?.anchorPriceNgn,
           agentStake: input.tiers.agent.stakeNgn,
           elderStake: input.tiers.elder.stakeNgn,
           minPayout: r.minPayoutNgn,

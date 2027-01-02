@@ -31,6 +31,7 @@ function createTestD1() {
   sqlite.exec(readFileSync(resolve("migrations/0012_combine_referral_rewards.sql"), "utf8"));
   sqlite.exec(readFileSync(resolve("migrations/0013_admin_user_management.sql"), "utf8"));
   sqlite.exec(readFileSync(resolve("migrations/0014_meta_tracking.sql"), "utf8"));
+  sqlite.exec(readFileSync(resolve("migrations/0015_starter_anchor_price.sql"), "utf8"));
 
   type StmtInternals = { __sql: string; __params: unknown[] };
 
@@ -745,6 +746,7 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
     expect(pubBefore.status).toBe(200);
     const cfgBefore = (await pubBefore.json()) as {
       rules: { minPayoutNgn: number; elderMaxSlots: number };
+      activationFlow: { anchorPriceNgn: number };
       tiers: {
         starter: {
           stakeNgn: number;
@@ -754,9 +756,14 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
           stakeFlowReservePct: number;
           stakeFlowOpsPct: number;
         };
+        agent: { stakeNgn: number };
+        elder: { stakeNgn: number };
       };
     };
-    expect(cfgBefore.tiers.starter.stakeNgn).toBe(15000);
+    expect(cfgBefore.tiers.starter.stakeNgn).toBe(11000);
+    expect(cfgBefore.tiers.agent.stakeNgn).toBe(45000);
+    expect(cfgBefore.tiers.elder.stakeNgn).toBe(90000);
+    expect(cfgBefore.activationFlow.anchorPriceNgn).toBe(15000);
     expect(cfgBefore.tiers.starter.referralInstantCashNgn).toBe(6000);
     expect(cfgBefore.tiers.starter.referralActivityCreditsNgn).toBe(0);
     expect(cfgBefore.tiers.starter.stakeFlowDrawPct).toBe(0);
@@ -804,12 +811,14 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
     );
     expect(badRes.status).toBe(400);
 
-    // Save valid update (starter stake -> 20000, min payout -> 3000)
+    // Save valid update (starter stake -> 12000, anchor price -> 0, min payout -> 3000)
     const nextCfg = structuredClone(fullCfg) as {
       rules: { minPayoutNgn: number };
+      activationFlow: { anchorPriceNgn: number };
       tiers: { starter: { stakeNgn: number } };
     };
-    nextCfg.tiers.starter.stakeNgn = 20000;
+    nextCfg.tiers.starter.stakeNgn = 12000;
+    nextCfg.activationFlow.anchorPriceNgn = 0;
     nextCfg.rules.minPayoutNgn = 3000;
     const saveRes = await worker.fetch(
       new Request("http://localhost/api/operator/config", {
@@ -829,9 +838,35 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
         env,
         dummyCtx,
       )
-    ).json()) as { rules: { minPayoutNgn: number }; tiers: { starter: { stakeNgn: number } } };
-    expect(pubAfter.tiers.starter.stakeNgn).toBe(20000);
+    ).json()) as {
+      rules: { minPayoutNgn: number };
+      activationFlow: { anchorPriceNgn: number };
+      tiers: { starter: { stakeNgn: number } };
+    };
+    expect(pubAfter.tiers.starter.stakeNgn).toBe(12000);
+    expect(pubAfter.activationFlow.anchorPriceNgn).toBe(0);
     expect(pubAfter.rules.minPayoutNgn).toBe(3000);
+
+    // Updating anchor price to a positive amount also persists cleanly
+    nextCfg.activationFlow.anchorPriceNgn = 18000;
+    const saveRes2 = await worker.fetch(
+      new Request("http://localhost/api/operator/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Cookie: opCookie },
+        body: JSON.stringify(nextCfg),
+      }),
+      env,
+      dummyCtx,
+    );
+    expect(saveRes2.status).toBe(200);
+    const pubAfter2 = (await (
+      await worker.fetch(
+        new Request("http://localhost/api/member/config", { headers: { Cookie: opCookie } }),
+        env,
+        dummyCtx,
+      )
+    ).json()) as { activationFlow: { anchorPriceNgn: number } };
+    expect(pubAfter2.activationFlow.anchorPriceNgn).toBe(18000);
   });
 
   it("resets password via phone + birth year/month with no enumeration, rate limit, single-use token, and session revocation", async () => {
@@ -1644,7 +1679,7 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
     env.KORAPAY_SECRET_KEY = "";
     expect((await getMemberById(d1.db, adeola.id))!.status).toBe("pending_payment");
 
-    // Test 3: Valid Starter ₦15,000 payment referred by Elder Folake -> Folake earns min(elder, starter) = ₦6,000 direct cash (not ₦18,000!)
+    // Test 3: Valid Starter ₦11,000 payment referred by Elder Folake -> Folake earns min(elder, starter) = ₦6,000 direct cash (not ₦18,000!)
     const folakeBefore = (await getMemberById(d1.db, "m-folake-0002"))!;
     const initStarter = await worker.fetch(
       new Request("http://localhost/api/payments/initialize-stake", {
@@ -1656,7 +1691,7 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
       dummyCtx,
     );
     const { reference: refStarter } = (await initStarter.json()) as { reference: string };
-    const okData = { reference: refStarter, status: "success", amount: 15000, amount_paid: 15000, currency: "NGN" };
+    const okData = { reference: refStarter, status: "success", amount: 11000, amount_paid: 11000, currency: "NGN" };
     const okSig = await hmacSha256Hex(JSON.stringify(okData), secret);
     env.KORAPAY_SECRET_KEY = secret;
     await worker.fetch(
@@ -1673,7 +1708,7 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
     expect(folakeAfter.cash_balance_ngn - folakeBefore.cash_balance_ngn).toBe(6000);
     const adeolaActive = (await getMemberById(d1.db, adeola.id))!;
     expect(adeolaActive.status).toBe("active");
-    expect(adeolaActive.capital_stake_ngn).toBe(15000);
+    expect(adeolaActive.capital_stake_ngn).toBe(11000);
 
     // Test 4: Upgrade payment does NOT re-trigger referral cash AND concurrent duplicate upgrade goes to needs_reconciliation
     const upg1 = await worker.fetch(
@@ -1994,8 +2029,8 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
     // Simulate checkout timeout marking tx 'failed'
     d1.sqlite.prepare(`UPDATE payment_transactions SET status = 'failed' WHERE reference = ?`).run(delayedRef);
 
-    // Delayed charge.success arrives with amount_paid: "" (empty string) and amount: 15000 -> MUST activate!
-    const okData = { reference: delayedRef, status: "success", amount: 15000, amount_paid: "", currency: "NGN" };
+    // Delayed charge.success arrives with amount_paid: "" (empty string) and amount: 11000 -> MUST activate!
+    const okData = { reference: delayedRef, status: "success", amount: 11000, amount_paid: "", currency: "NGN" };
     const okSig = await hmacSha256Hex(JSON.stringify(okData), secret);
     env.KORAPAY_SECRET_KEY = secret;
     await worker.fetch(
@@ -2047,7 +2082,7 @@ describe("CAP Hardened Ledger, Security, Anti-Fraud, Payout & API Tests", () => 
       new Response(
         JSON.stringify({
           status: true,
-          data: { status: "success", reference: refNullPaid, amount: 15000, amount_paid: null, currency: "ngn" },
+          data: { status: "success", reference: refNullPaid, amount: 11000, amount_paid: null, currency: "ngn" },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       )) as unknown as typeof fetch;

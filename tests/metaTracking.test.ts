@@ -33,6 +33,7 @@ function createFullTestD1() {
     "0012_combine_referral_rewards.sql",
     "0013_admin_user_management.sql",
     "0014_meta_tracking.sql",
+    "0015_starter_anchor_price.sql",
   ];
   for (const file of migrations) {
     sqlite.exec(readFileSync(resolve("migrations", file), "utf8"));
@@ -284,6 +285,15 @@ describe("Meta Tracking, CAPI Deduplication & Android WebView Breakout", () => {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
+      }
+      if (url.includes("api.korapay.com")) {
+        return new Response(
+          JSON.stringify({
+            status: true,
+            data: { checkout_url: "https://checkout.korapay.com/mock", reference: "mock" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
       }
       return originalFetch(input, init);
     }) as typeof fetch;
